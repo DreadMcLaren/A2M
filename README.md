@@ -1,0 +1,63 @@
+# A2M — Android to Mac mirroring
+
+A native macOS app (SwiftUI + AppKit) that mirrors and controls an Android phone or tablet, the way iPhone Mirroring does for iPhones.
+
+## Features
+- Low-latency, hardware-decoded video (H.264 or H.265 via VideoToolbox), up to 120 fps
+- Device audio played on the Mac (Android 11+)
+- Click to tap, drag to swipe, trackpad scroll and pinch-to-zoom, type on the Mac keyboard (accents and emoji included)
+- Right-click = Back, middle-click = Home; menu shortcuts ⌘B / ⌘1 / ⌘2 / ⌘N / ⌘↑↓ / ⌘R / ⌘S / ⌘O
+- Shared clipboard both ways; ⌘C/⌘X/⌘V work inside Android apps
+- Drop APKs to install them; drop other files to save them to Downloads
+- Screenshots (saved to the Desktop and copied to the clipboard), rotate, turn the device screen off while mirroring, keep the window on top
+- **Wireless by default, USB whenever you like** (Settings › Connection):
+  - Pair over Wi‑Fi with a QR code (Android 11+), or just plug the phone in once — A2M switches it to Wi‑Fi automatically (Wireless debugging on Android 11+, adb-over-TCP on older phones)
+  - A phone on both cable and Wi‑Fi appears once and uses your preferred link; pick the other from the ⋯ menu
+  - Remembered phones reconnect over Wi‑Fi automatically; if Wi‑Fi drops mid-session, mirroring continues over the cable
+  - Separate quality settings for Wi‑Fi and USB
+- Foldables (Galaxy Z Fold/Flip, Pixel Fold, Oppo Find N, Honor Magic V…): the window reshapes live as you fold and unfold, and a title-bar picker (⌥⌘O / ⌥⌘I / ⌥⌘F) mirrors the outer screen, the inner screen, or follows the hinge. The choice is remembered per device; it's handed back to the hinge as soon as you physically fold or unfold the phone, when you stop mirroring, or on the next launch if A2M ever quits unexpectedly
+- Phones with more than one display (external monitor, DeX) get a Display picker
+- Several devices at once, each in its own window; each window remembers its size and position
+- Reconnects on its own when an unplugged or dropped device comes back; devices appear the moment they're plugged in
+- Clipboard sync skips anything password managers mark as concealed
+
+## Requirements
+- macOS 26+ (Xcode 26+ to build)
+- Nothing else: on first launch the **Setup Assistant** installs Google's official Android Platform Tools (adb) into `~/Library/Application Support/A2M`, after checking they're signed by Google. An existing adb from Homebrew or Android Studio is used when it's there.
+- The assistant then connects the phone. Plug it in and A2M recognises the brand and model automatically (even before USB debugging is on) and shows exactly where to tap; with nothing plugged in it asks which phone you have, then shows that brand's steps for Wi‑Fi (QR pairing) or USB. Rerun it any time from **A2M › Setup Assistant…**
+
+## Install
+1. Download the latest `A2M-<version>.dmg` from the [Releases](../../releases) page, open it and drag **A2M** to **Applications**.
+2. A2M is free and open source and isn't notarized by Apple, so the first time you open it macOS says it can't check it. Click **Done**. Then open **System Settings › Privacy & Security**, scroll down to the message about A2M and click **Open Anyway**, then confirm. You only need to do this once.
+
+   Or, in Terminal:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/A2M.app
+   ```
+
+## Build
+```bash
+brew install xcodegen   # only needed to regenerate the project
+xcodegen generate
+xcodebuild -project A2M.xcodeproj -scheme A2M -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build build
+open build/Build/Products/Release/A2M.app
+```
+`A2M -mirror <serial>` opens a mirror window directly.
+
+The Release build is universal (Apple Silicon + Intel) with Hardened Runtime enabled, ready for Developer ID signing and notarization.
+
+### Making a release
+```bash
+scripts/package.sh
+```
+This builds A2M brand new from a pristine copy of the source, in a temporary folder, with no build output, old packages or editor files. Paths from your Mac are rewritten and debug symbols stripped, and the script refuses to package if your username or home folder appears anywhere in the app. It writes `dist/A2M-<version>.dmg` (drag-to-Applications disk image) and `dist/A2M-<version>.zip`, with their SHA-256 checksums. The app is ad-hoc signed, which needs no Apple Developer account. Set the version with `MARKETING_VERSION` in `project.yml`. Attach both files to a GitHub release, for example with the GitHub CLI:
+```bash
+gh release create v1.0 dist/A2M-1.0.dmg dist/A2M-1.0.zip --title "A2M 1.0" --generate-notes
+```
+
+`A2M/Resources/a2m-input.jar` is A2M's own touch helper, built from `Helper/src` with `Helper/build.sh` (needs a JDK, such as Android Studio's bundled one, plus the Android SDK's build-tools and a platform). Rebuild it only after changing the helper.
+
+## How it works
+A2M pushes the open-source [scrcpy](https://github.com/Genymobile/scrcpy) server (v4.1, Apache 2.0, in `A2M/Resources`) to the device and runs it over an `adb forward` tunnel. It then speaks scrcpy's wire protocol itself: it receives the video/audio streams and sends input as control messages. The scrcpy desktop client is not used.
+
+Touches go through a small helper of A2M's own (`Helper/`), run on the device the same way. Each touch carries the time it was made on the Mac, and the helper replays it at that spacing, a small measured delay later. Over Wi‑Fi touches can arrive in clumps, and this keeps scrolling smooth and flings at the gesture's real speed. If the helper can't start, touches go through scrcpy instead.

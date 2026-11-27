@@ -1,0 +1,51 @@
+name: A2M
+options:
+  bundleIdPrefix: com.a2m
+  deploymentTarget:
+    macOS: "26.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+targets:
+  A2M:
+    type: application
+    platform: macOS
+    sources:
+      - path: A2M
+        excludes:
+          - "Resources/scrcpy-server"
+          - "Info.plist"
+      - path: A2M/Resources/scrcpy-server
+        buildPhase: resources
+    info:
+      path: A2M/Info.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSLocalNetworkUsageDescription: "A2M connects to your Android phone or tablet over your Wi‑Fi network when you pair it wirelessly."
+        NSBonjourServices:
+          - _adb._tcp
+          - _adb-tls-connect._tcp
+          - _adb-tls-pairing._tcp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.a2m.mirror
+        PRODUCT_NAME: A2M
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: A2M
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026. Includes scrcpy-server © Genymobile (Apache License 2.0)."
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        Release:
+          ONLY_ACTIVE_ARCH: NO
+          ARCHS: "$(ARCHS_STANDARD)"
