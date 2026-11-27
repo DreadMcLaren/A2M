@@ -312,6 +312,8 @@ final class DeviceStore {
     /// The physical device an adb serial belongs to.
     @MainActor
     private func identity(of serial: String) -> String {
+        // Every emulator reports the same built-in serial number, so emulators are told apart by their own id.
+        if AndroidDevice.Kind.of(serial) == .emulator { return serial }
         if let hw = details[serial]?.hardwareSerial, !hw.isEmpty { return hw }
         if let hw = AndroidDevice.hardwareSerial(fromMDNSName: serial) { return hw }
         // An offline link A2M has seen before belongs to that saved phone.
@@ -341,7 +343,7 @@ final class DeviceStore {
         getprop ro.product.model; getprop ro.build.version.release; getprop ro.build.characteristics; \
         cmd device_state print-states 2>/dev/null | grep -ciE "name='(CLOSED|FOLDED|OPENED|UNFOLDED|FLAT)"; \
         getprop ro.serialno; getprop ro.build.version.sdk; settings get global device_name 2>/dev/null; \
-        dumpsys battery | grep -E 'level:|powered:|status:'
+        dumpsys battery | grep -E 'level:|powered:|status:'; wm size 2>/dev/null | tail -1; wm density 2>/dev/null | tail -1
         """
         guard let r = try? await ADB.run(["shell", script], serial: serial, timeout: 10), r.ok else { return }
         let lines = r.stdout.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -357,9 +359,21 @@ final class DeviceStore {
         d.sdk = Int(lines[8])
         d.deviceName = lines[9].isEmpty || lines[9] == "null" ? nil : lines[9]
         d.charging = false
+        var screen: (w: Double, h: Double)?, density: Double?
         for line in lines.dropFirst(10) {
             if line.hasPrefix("level:") { d.battery = Int(line.dropFirst(6).trimmingCharacters(in: .whitespaces)) }
             if line.hasSuffix("powered: true") { d.charging = true }
+            // "Physical size: 2560x1600" / "Override size: …", "Physical density: 320" (the last line wins)
+            if line.contains("size:"), let v = line.split(separator: ":").last {
+                let wh = v.trimmingCharacters(in: .whitespaces).split(separator: "x").compactMap { Double($0) }
+                if wh.count == 2 { screen = (wh[0], wh[1]) }
+            }
+            if line.contains("density:"), let v = line.split(separator: ":").last { density = Double(v.trimmingCharacters(in: .whitespaces)) }
+        }
+        // Not every tablet says so in its build characteristics: Android's own rule is a screen at least
+        // 600 dp across its shorter side.
+        if !d.isTablet, let screen, let density, density > 0, min(screen.w, screen.h) / (density / 160) >= 600 {
+            d.isTablet = true
         }
         guard rawLinks.contains(where: { $0.serial == serial }) else { return } // went away meanwhile
         details[serial] = d
