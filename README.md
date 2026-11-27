@@ -61,3 +61,6 @@ gh release create v1.0 dist/A2M-1.0.dmg dist/A2M-1.0.zip --title "A2M 1.0" --gen
 A2M pushes the open-source [scrcpy](https://github.com/Genymobile/scrcpy) server (v4.1, Apache 2.0, in `A2M/Resources`) to the device and runs it over an `adb forward` tunnel. It then speaks scrcpy's wire protocol itself: it receives the video/audio streams and sends input as control messages. The scrcpy desktop client is not used.
 
 Touches go through a small helper of A2M's own (`Helper/`), run on the device the same way. Each touch carries the time it was made on the Mac, and the helper replays it at that spacing, a small measured delay later. Over Wi‑Fi touches can arrive in clumps, and this keeps scrolling smooth and flings at the gesture's real speed. If the helper can't start, touches go through scrcpy instead.
+
+## License
+A2M is released under the MIT License (see `LICENSE`). Bundled third-party components keep their own licenses: the scrcpy server (Apache License 2.0) and the Cookie font (SIL Open Font License 1.1). See `A2M/Resources/ThirdPartyNotices.txt`.
