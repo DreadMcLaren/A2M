@@ -1,4 +1,40 @@
-# A2M — Android to Mac mirroring
+<p align="center">
+  <img src="docs/images/icon.png" width="128" alt="A2M app icon">
+</p>
+
+<h1 align="center">A2M</h1>
+
+<p align="center">
+  Mirror and control your Android phone or tablet from your Mac, over Wi‑Fi or USB.<br>
+  Like iPhone Mirroring, for Android. Free and open source.
+</p>
+
+<p align="center">
+  <a href="../../releases/latest"><b>⬇︎ Download the latest release</b></a>
+  &nbsp;·&nbsp; macOS 26+ &nbsp;·&nbsp; Apple Silicon &amp; Intel
+</p>
+
+<p align="center">
+  <img src="docs/images/devices.png" width="800" alt="The A2M window listing a phone and a tablet">
+</p>
+
+<table align="center">
+  <tr>
+    <td align="center"><img src="docs/images/mirror-phone.png" height="420" alt="A phone mirrored in a Mac window"></td>
+    <td align="center"><img src="docs/images/mirror-tablet.png" height="420" alt="A tablet mirrored in a Mac window"></td>
+  </tr>
+  <tr>
+    <td align="center">Phone</td>
+    <td align="center">Tablet</td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/add-device.png" width="640" alt="Add Device: step-by-step setup with a QR code to pair over Wi‑Fi">
+  <br><em>Adding a device: brand-specific steps and a QR code to pair over Wi‑Fi</em>
+</p>
+
+## About
 
 A native macOS app (SwiftUI + AppKit) that mirrors and controls an Android phone or tablet, the way iPhone Mirroring does for iPhones.
 
