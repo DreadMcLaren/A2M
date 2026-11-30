@@ -62,6 +62,7 @@ struct A2MApp: App {
         .windowResizability(.contentMinSize)
         .defaultSize(width: 1040, height: 800)
         .defaultPosition(.center)
+        .restorationBehavior(.disabled) // opens when asked, not by itself at the next launch
 
         Settings {
             SettingsView()
@@ -111,12 +112,14 @@ struct DeviceCommands: Commands {
                 Button("Volume Up") { s?.volumeUp() }.keyboardShortcut(.upArrow)
                 Button("Volume Down") { s?.volumeDown() }.keyboardShortcut(.downArrow)
                 Button(s?.rotateTitle ?? "Rotate") { s?.rotate() }.keyboardShortcut("r")
+                    .disabled(s?.isDesktop == true)
                 Divider()
                 Button("Take Screenshot") { if let s { Task { await s.takeScreenshot() } } }.keyboardShortcut("s")
                 Button("Send Files…") { manager.keyController?.chooseFilesToSend() }.keyboardShortcut("u")
                 Divider()
                 Button(s?.screenOff == true ? "Turn Device Screen On" : "Turn Device Screen Off") { s?.toggleScreen() }
                     .keyboardShortcut("o")
+                    .disabled(s?.isDesktop == true)
                 Button("Power Button") { s?.powerButton() }.keyboardShortcut("l")
             }
             .disabled(!live)
@@ -130,7 +133,14 @@ struct DeviceCommands: Commands {
                                           modifiers: [.command, .option])
                 }
             }
-            .disabled(!live || s?.foldInfo == nil)
+            .disabled(!live || s?.foldInfo == nil || s?.isDesktop == true)
+            Divider()
+            let desktopDevice = s.flatMap { DeviceStore.shared.device(withID: $0.deviceID) }
+            Button(desktopDevice?.desktopKind?.openTitle ?? "Open Samsung DeX") {
+                if let desktopDevice { manager.openDesktop(desktopDevice) }
+            }
+            .keyboardShortcut("e", modifiers: [.command, .option])
+            .disabled(desktopDevice?.desktopKind == nil || s?.isDesktop == true)
             Divider()
             Button("Reconnect") { s?.start() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])

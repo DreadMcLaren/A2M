@@ -2,19 +2,21 @@ import Foundation
 
 /// Wire-protocol constants for scrcpy-server (matching the bundled server version).
 enum Scrcpy {
-    static let serverVersion = "4.1"
+    static let serverVersion = "5.0.1"
     /// Copies the server to the phone under a name of its own for one run. The server deletes its own file
     /// as it starts, so with one shared name a quick restart could have the old run delete the copy the new
     /// run had just made, before the new server loaded it (it then aborts). Copies left by runs that never
-    /// started (older than a minute, so never one being loaded) are swept up first.
+    /// started are swept up first — judged by when they arrived on the phone (change time): adb keeps the
+    /// Mac file's own modification time, so a copy pushed a moment ago can look days old by that.
     static func pushServer(serial: String, runID: UInt32) async throws -> (path: String, result: ADB.Result) {
         guard let url = Bundle.main.url(forResource: "scrcpy-server", withExtension: nil) else {
             throw ADBError.failed("The mirroring server is missing from the app bundle.")
         }
         let path = String(format: "/data/local/tmp/a2m-scrcpy-%08x.jar", runID)
-        _ = try? await ADB.run(["shell", "find /data/local/tmp -maxdepth 1 -name 'a2m-scrcpy-*.jar' -mmin +1 -delete 2>/dev/null; true"],
+        _ = try? await ADB.run(["shell", "find /data/local/tmp -maxdepth 1 -name 'a2m-scrcpy-*.jar' -cmin +2 -delete 2>/dev/null; true"],
                                serial: serial, timeout: 8)
         let result = try await ADB.run(["push", url.path, path], serial: serial, timeout: 60)
+        if result.ok { _ = try? await ADB.run(["shell", "chmod 600 \(path)"], serial: serial, timeout: 8) } // for the shell user only
         return (path, result)
     }
 
@@ -43,7 +45,16 @@ enum Scrcpy {
 }
 
 enum AndroidKeyAction: UInt8 { case down = 0, up = 1 }
-enum AndroidMotionAction: UInt8 { case down = 0, up = 1, move = 2, cancel = 3 }
+enum AndroidMotionAction: UInt8 { case down = 0, up = 1, move = 2, cancel = 3, hoverMove = 7 }
+
+/// Android mouse buttons (MotionEvent.BUTTON_*), for the desktop window's real mouse pointer.
+enum AndroidButton {
+    static let primary: UInt32 = 1 << 0
+    static let secondary: UInt32 = 1 << 1
+    static let tertiary: UInt32 = 1 << 2
+    static let back: UInt32 = 1 << 3
+    static let forward: UInt32 = 1 << 4
+}
 
 enum AndroidKey {
     static let home: UInt32 = 3

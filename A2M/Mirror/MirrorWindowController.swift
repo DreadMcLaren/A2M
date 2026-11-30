@@ -59,21 +59,22 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         MirrorManager.shared.objectWillChangeKeyState()
     }
 
-    private var frameKey: String { "MirrorFrame." + session.deviceID }
+    private var frameKey: String { (session.isDesktop ? "MirrorFrame.desktop." : "MirrorFrame.") + session.deviceID }
 
-    init(device: AndroidDevice, serial: String? = nil) {
-        session = MirrorSession(serial: serial ?? device.serial, deviceID: device.id, title: device.displayName)
+    init(device: AndroidDevice, serial: String? = nil, desktop: DesktopKind? = nil) {
+        session = MirrorSession(serial: serial ?? device.serial, deviceID: device.id, title: device.displayName, desktop: desktop)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 780),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.title = device.displayName
+        window.title = session.windowTitle
         window.backgroundColor = .black
         window.isReleasedWhenClosed = false
         window.isMovableByWindowBackground = false
-        window.collectionBehavior = [.fullScreenNone, .managed]
-        window.minSize = NSSize(width: 240, height: 300)
+        // A desktop can go full screen, like DeX on a monitor; a phone window keeps its phone shape.
+        window.collectionBehavior = desktop != nil ? [.fullScreenPrimary, .managed] : [.fullScreenNone, .managed]
+        window.minSize = desktop != nil ? NSSize(width: 560, height: 380) : NSSize(width: 240, height: 300)
         window.tabbingMode = .disallowed
         window.appearance = NSAppearance(named: .darkAqua)
 
@@ -94,7 +95,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         session.onSample = { [weak video] sample, smoothing in video?.enqueue(sample, smoothing: smoothing) }
         session.onVideoSizeChange = { [weak self] size in
             guard let self else { return }
-            self.window?.title = self.session.title
+            self.window?.title = self.session.windowTitle
             self.adapt(to: size)
         }
         session.onReset = { [weak video] in video?.reset() }
@@ -105,7 +106,15 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
 
         isPinned = UserDefaults.standard.bool(forKey: Pref.alwaysOnTop)
         applyPinned()
-        sizeWindow(videoSize: CGSize(width: 9, height: 19.5), animate: false)
+        if desktop != nil {
+            // The virtual screen is sized for the Mac screen this window opens on, shown at 1:1.
+            let geometry = DesktopMode.geometry(for: NSScreen.main)
+            session.desktopGeometry = geometry
+            aspect = geometry.points.width / geometry.points.height
+            session.captureFrame = { [weak video] in video?.currentFrameImage() }
+        }
+        sizeWindow(videoSize: session.desktopGeometry.map { CGSize(width: $0.width, height: $0.height) }
+                   ?? CGSize(width: 9, height: 19.5), animate: false)
         if let saved = UserDefaults.standard.string(forKey: frameKey) {
             // Reopen where this device's window was last time.
             let old = NSRectFromString(saved)
@@ -181,7 +190,16 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         let a = videoSize.width / videoSize.height
         var w: CGFloat, h: CGFloat
 
-        if hasSized {
+        if let g = session.desktopGeometry, session.isDesktop {
+            // A desktop opens at 1:1 (crisp), or as large as it was left last time.
+            if let saved = UserDefaults.standard.string(forKey: frameKey).map(NSRectFromString), saved.width > 0, !hasSized {
+                w = saved.width; h = w / a
+            } else if hasSized {
+                w = window.frame.width; h = w / a
+            } else {
+                w = g.points.width; h = g.points.height
+            }
+        } else if hasSized {
             // Keep the longest edge when rotating so the device feels like it turned in place.
             let current = window.frame.size
             let longest = max(current.width, current.height - strip)
@@ -254,6 +272,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     /// also hands the phone back its own screen, timeout and fold settings.
     func disconnect() {
         videoView.releaseAllInput()
+        if session.isDesktop { window?.close(); return } // ending a desktop leaves you where you were
         window?.close()
         AppActions.openDevices?()
         NSApp.activate()
@@ -305,11 +324,14 @@ final class MirrorManager {
 
     func objectWillChangeKeyState() { pinRevision += 1 }
 
-    /// The window for a device, matched by identity or by any of its adb links.
+    private static func desktopKey(_ deviceID: String) -> String { deviceID + "#desktop" }
+
+    /// The phone window for a device, matched by identity or by any of its adb links.
     func controller(for device: AndroidDevice) -> MirrorWindowController? {
         if let c = controllers[device.id] { return c }
         guard let (key, c) = controllers.first(where: { _, c in
-            device.links.contains { $0.serial == c.session.serial } || c.session.deviceID == device.id
+            !c.session.isDesktop
+                && (device.links.contains { $0.serial == c.session.serial } || c.session.deviceID == device.id)
         }) else { return nil }
         // The device's identity became known after the window opened (e.g. `-mirror <serial>`).
         controllers[key] = nil
@@ -325,7 +347,46 @@ final class MirrorManager {
         return c
     }
 
-    func isMirroring(_ device: AndroidDevice) -> Bool { controller(for: device) != nil }
+    /// The desktop (Samsung DeX / Desktop Mode) window for a device, if open.
+    func desktopController(for device: AndroidDevice) -> MirrorWindowController? {
+        controllers[Self.desktopKey(device.id)]
+    }
+
+    /// A phone or desktop window is open for the device.
+    func isMirroring(_ device: AndroidDevice) -> Bool { controller(for: device) != nil || desktopController(for: device) != nil }
+
+    /// Other live sessions of the same phone (its phone or desktop window), which share its settings and audio.
+    func otherSessions(of deviceID: String, besides session: MirrorSession) -> [MirrorSession] {
+        controllers.values.map(\.session).filter { other in
+            guard other !== session, other.deviceID == deviceID else { return false }
+            switch other.phase {
+            case .connecting, .running: return true
+            case .failed, .stopped: return false
+            }
+        }
+    }
+
+    /// Opens (or brings forward) the device's desktop window: Samsung DeX, or the experimental Desktop Mode
+    /// (after asking once, as it switches on a developer setting).
+    @MainActor
+    func openDesktop(_ device: AndroidDevice) {
+        guard let kind = device.desktopKind else { return }
+        if let existing = desktopController(for: device) {
+            existing.window?.makeKeyAndOrderFront(nil)
+            switch existing.session.phase {
+            case .failed, .stopped: existing.session.serial = device.serial; existing.session.start()
+            default: break
+            }
+            return
+        }
+        if kind == .experimental, !DesktopMode.askConsent(deviceID: device.id, deviceName: device.displayName) { return }
+        SavedDevices.shared.unforget(device.id)
+        let controller = MirrorWindowController(device: device, desktop: kind)
+        controllers[Self.desktopKey(device.id)] = controller
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+        controller.session.start()
+    }
 
     /// Opens (or brings forward) the mirror window. `serial` forces a specific link (USB or Wi‑Fi).
     @MainActor
@@ -357,23 +418,24 @@ final class MirrorManager {
     /// (e.g. Wi‑Fi went away but the cable is plugged in, or the phone came back).
     func devicesChanged(_ devices: [AndroidDevice]) {
         for device in devices {
-            guard let controller = controller(for: device) else { continue }
-            let session = controller.session
-            guard case .failed = session.phase, session.lostConnection, !device.readyLinks.isEmpty,
-                  Date() >= session.nextAutoRetry else { continue }
-            // Prefer a different link than the one that just failed, if there is one.
-            let alternatives = device.readyLinks.filter { $0.serial != session.serial }
-            let preferred = device.serial
-            let next = alternatives.contains { $0.serial == preferred } ? preferred
-                : (alternatives.first?.serial ?? preferred)
-            let switched = (AndroidDevice.Kind.of(next) == .wifi) != session.isWireless
-            session.serial = next
-            session.autoRetryCount += 1
-            session.nextAutoRetry = Date().addingTimeInterval(min(pow(2, Double(session.autoRetryCount)), 30))
-            session.start()
-            if switched {
-                session.showToast(session.isWireless ? "wifi" : "cable.connector",
-                                  session.isWireless ? "Reconnected over Wi‑Fi" : "Wi‑Fi dropped — continuing over USB")
+            for controller in [controller(for: device), desktopController(for: device)].compactMap({ $0 }) {
+                let session = controller.session
+                guard case .failed = session.phase, session.lostConnection, !device.readyLinks.isEmpty,
+                      Date() >= session.nextAutoRetry else { continue }
+                // Prefer a different link than the one that just failed, if there is one.
+                let alternatives = device.readyLinks.filter { $0.serial != session.serial }
+                let preferred = device.serial
+                let next = alternatives.contains { $0.serial == preferred } ? preferred
+                    : (alternatives.first?.serial ?? preferred)
+                let switched = (AndroidDevice.Kind.of(next) == .wifi) != session.isWireless
+                session.serial = next
+                session.autoRetryCount += 1
+                session.nextAutoRetry = Date().addingTimeInterval(min(pow(2, Double(session.autoRetryCount)), 30))
+                session.start()
+                if switched {
+                    session.showToast(session.isWireless ? "wifi" : "cable.connector",
+                                      session.isWireless ? "Reconnected over Wi‑Fi" : "Wi‑Fi dropped — continuing over USB")
+                }
             }
         }
     }

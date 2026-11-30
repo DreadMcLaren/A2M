@@ -11,7 +11,7 @@ struct MirrorTitleBar: View {
     var body: some View {
         HStack(spacing: 2) {
             Color.clear.frame(width: 76)
-            Text(session.title)
+            Text(session.windowTitle)
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -24,7 +24,7 @@ struct MirrorTitleBar: View {
                     .help("Device screen is off")
             }
             Spacer(minLength: 6)
-            if session.deviceLocked && session.unlockPanelDismissed {
+            if !session.isDesktop && session.deviceLocked && session.unlockPanelDismissed {
                 // Clearly visible way back to the unlock panel while the phone is locked.
                 Button { session.unlockPanelDismissed = false } label: {
                     Group {
@@ -43,7 +43,7 @@ struct MirrorTitleBar: View {
                 .accessibilityLabel("Unlock the phone from your Mac")
                 .padding(.trailing, 4)
             }
-            if session.foldInfo != nil {
+            if !session.isDesktop && session.foldInfo != nil {
                 screenMenu
             }
             ChromeButton(symbol: "chevron.backward", help: "Back  ⌘B") { session.back() }
@@ -107,8 +107,60 @@ struct MirrorTitleBar: View {
         .accessibilityLabel(Text("Foldable screen"))
     }
 
+    /// The phone as A2M knows it (for opening its desktop or phone window from here).
+    private var device: AndroidDevice? { DeviceStore.shared.device(withID: session.deviceID) }
+
+    @ViewBuilder
     private var moreMenu: some View {
+        if session.isDesktop { desktopMenu } else { phoneMenu }
+    }
+
+    /// The desktop window's menu: what applies to a desktop (no rotate, screen picker or Back-style extras).
+    private var desktopMenu: some View {
         Menu {
+            Section {
+                Button("Volume Up", systemImage: "speaker.plus") { session.volumeUp() }
+                Button("Volume Down", systemImage: "speaker.minus") { session.volumeDown() }
+                if session.hasAudio {
+                    Toggle(isOn: Binding(get: { session.muted }, set: { session.muted = $0 })) {
+                        Label("Mute on Mac", systemImage: "speaker.slash")
+                    }
+                }
+            }
+            Section {
+                Button("Take Screenshot", systemImage: "camera.viewfinder") { Task { await session.takeScreenshot() } }
+                Button("Send Files or Install APK…", systemImage: "square.and.arrow.up") { controller?.chooseFilesToSend() }
+            }
+            Section {
+                if let device {
+                    Button("Show Phone Window", systemImage: "smartphone") { MirrorManager.shared.open(device) }
+                }
+                Toggle(isOn: Binding(get: { controller?.isPinned ?? false }, set: { controller?.isPinned = $0 })) {
+                    Label("Keep on Top", systemImage: "pin")
+                }
+                Button("Reconnect", systemImage: "arrow.clockwise") { session.start() }
+                Button("Close \(session.desktop?.title ?? "Desktop")", systemImage: "xmark.circle") { controller?.window?.close() }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 26, height: 24)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(ChromeButtonStyle())
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More")
+    }
+
+    private var phoneMenu: some View {
+        Menu {
+            if let device, let kind = device.desktopKind {
+                Section {
+                    Button(kind.openTitle, systemImage: kind.symbol) { MirrorManager.shared.openDesktop(device) }
+                }
+            }
             Section {
                 Button("Volume Up", systemImage: "speaker.plus") { session.volumeUp() }
                 Button("Volume Down", systemImage: "speaker.minus") { session.volumeDown() }
@@ -239,7 +291,8 @@ struct MirrorOverlay: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 34))
                         .symbolRenderingMode(.multicolor)
-                    Text(session.lostConnection ? "Connection to \(session.title) lost" : "Couldn't mirror \(session.title)")
+                    Text(session.lostConnection ? "Connection to \(session.title) lost"
+                         : session.desktop.map { "Couldn't open \($0.title) on \(session.title)" } ?? "Couldn't mirror \(session.title)")
                         .font(.headline)
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
@@ -286,8 +339,10 @@ struct MirrorOverlay: View {
             }
 
             if session.showsUnlockPanel {
-                UnlockPanel(session: session)
-                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                Group {
+                    if session.isDesktop { DesktopLockedPanel(session: session) } else { UnlockPanel(session: session) }
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.97)))
             }
 
             if session.phase == .running && session.deviceAsleep && !session.deviceLocked && session.toast == nil {
@@ -336,6 +391,44 @@ struct MirrorOverlay: View {
         .animation(.easeOut(duration: 0.15), value: session.isDropTargeted)
         .animation(.spring(duration: 0.35), value: session.deviceAsleep)
         .animation(.spring(duration: 0.35), value: session.showsUnlockPanel)
+    }
+}
+
+/// A desktop window while the phone is locked: unlocking happens in the phone window (whose unlock panel
+/// types the PIN for you) or on the phone itself; the desktop carries on once it's unlocked.
+struct DesktopLockedPanel: View {
+    var session: MirrorSession
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.72)
+            VStack(spacing: 14) {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(.white.opacity(0.9))
+                Text("\(session.title) is locked")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Text("Unlock it to use \(session.desktop?.title ?? "the desktop"). You can unlock it from the phone window, or on the phone itself.")
+                    .font(.callout)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let device = DeviceStore.shared.device(withID: session.deviceID) {
+                    Button { MirrorManager.shared.open(device) } label: {
+                        Label("Unlock in Phone Window", systemImage: "smartphone").padding(.horizontal, 4)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(Color(red: 0.1, green: 0.72, blue: 0.5))
+                    .controlSize(.large)
+                }
+            }
+            .padding(24)
+            .frame(maxWidth: 360)
+            .glassEffect(.regular, in: .rect(cornerRadius: 22))
+            .environment(\.colorScheme, .dark)
+            .padding(16)
+        }
     }
 }
 

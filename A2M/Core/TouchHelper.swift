@@ -34,6 +34,7 @@ final class TouchHelper: @unchecked Sendable {
         let check = try? await ADB.run(["shell", "sha256sum \(Self.devicePath) 2>/dev/null"], serial: serial, timeout: 8)
         if check?.stdout.hasPrefix(hash) != true {
             guard let push = try? await ADB.run(["push", jar.path, Self.devicePath], serial: serial, timeout: 30), push.ok else { return }
+            _ = try? await ADB.run(["shell", "chmod 600 \(Self.devicePath)"], serial: serial, timeout: 8) // for the shell user only
         }
         guard !lock.withLock({ stopped }) else { return }
         let started = AsyncStream<Bool>.makeStream()

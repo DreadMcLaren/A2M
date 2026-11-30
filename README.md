@@ -52,6 +52,7 @@ A native macOS app (SwiftUI + AppKit) that mirrors and controls an Android phone
   - Remembered phones reconnect over Wi‑Fi automatically; if Wi‑Fi drops mid-session, mirroring continues over the cable
   - Separate quality settings for Wi‑Fi and USB
 - Foldables (Galaxy Z Fold/Flip, Pixel Fold, Oppo Find N, Honor Magic V…): the window reshapes live as you fold and unfold, and a title-bar picker (⌥⌘O / ⌥⌘I / ⌥⌘F) mirrors the outer screen, the inner screen, or follows the hinge. The choice is remembered per device; it's handed back to the hinge as soon as you physically fold or unfold the phone, when you stop mirroring, or on the next launch if A2M ever quits unexpectedly
+- **Samsung DeX and Desktop Mode in their own window** (⌥⌘E, or the ⋯ menu): A2M creates a virtual screen on the phone, sized for your Mac at 1:1, and mirrors it beside the phone's own window. Samsung phones on One UI 8+ open the full DeX desktop there. Other Android 10+ phones get a second screen, which recent Android versions can show as a desktop through a developer setting that A2M switches on only with your OK and puts back afterwards (experimental). The window has a real mouse (hover, right-click menus, middle and back/forward buttons, wheel and trackpad scrolling) and can go full screen. Closing it moves apps that are still open to the phone. While the phone is locked the desktop stays covered until it's unlocked.
 - Phones with more than one display (external monitor, DeX) get a Display picker
 - Several devices at once, each in its own window; each window remembers its size and position
 - Reconnects on its own when an unplugged or dropped device comes back; devices appear the moment they're plugged in
@@ -94,7 +95,7 @@ gh release create v1.0 dist/A2M-1.0.dmg dist/A2M-1.0.zip --title "A2M 1.0" --gen
 `A2M/Resources/a2m-input.jar` is A2M's own touch helper, built from `Helper/src` with `Helper/build.sh` (needs a JDK, such as Android Studio's bundled one, plus the Android SDK's build-tools and a platform). Rebuild it only after changing the helper.
 
 ## How it works
-A2M pushes the open-source [scrcpy](https://github.com/Genymobile/scrcpy) server (v4.1, Apache 2.0, in `A2M/Resources`) to the device and runs it over an `adb forward` tunnel. It then speaks scrcpy's wire protocol itself: it receives the video/audio streams and sends input as control messages. The scrcpy desktop client is not used.
+A2M pushes the open-source [scrcpy](https://github.com/Genymobile/scrcpy) server (v5.0.1, Apache 2.0, in `A2M/Resources`) to the device and runs it over an `adb forward` tunnel. It then speaks scrcpy's wire protocol itself: it receives the video/audio streams and sends input as control messages. The scrcpy desktop client is not used.
 
 Touches go through a small helper of A2M's own (`Helper/`), run on the device the same way. Each touch carries the time it was made on the Mac, and the helper replays it at that spacing, a small measured delay later. Over Wi‑Fi touches can arrive in clumps, and this keeps scrolling smooth and flings at the gesture's real speed. If the helper can't start, touches go through scrcpy instead.
 

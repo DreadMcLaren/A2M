@@ -55,6 +55,8 @@ struct AndroidDevice: Identifiable, Hashable {
     var battery: Int?
     var charging = false
     var isTablet = false
+    /// Samsung's One UI version (e.g. 80000 for 8.0); nil on other phones.
+    var oneUI: Int?
     var isFoldable = false
     var hardwareSerial: String?
 
@@ -104,6 +106,13 @@ struct AndroidDevice: Identifiable, Hashable {
     }
 
     var symbol: String { isFoldable ? "rectangle.portrait.split.2x1" : isTablet ? "ipad.landscape" : "smartphone" }
+
+    /// Which desktop A2M can open on this device (see DesktopMode), if any.
+    var desktopKind: DesktopKind? {
+        guard state == .device, (sdk ?? 0) >= 29 else { return nil } // virtual screens need Android 10+
+        if manufacturer?.lowercased() == "samsung", (oneUI ?? 0) >= 80000 { return .dex }
+        return .experimental
+    }
 
     /// Skips placeholder names like "sdk_gphone64_arm64" or a bare model code.
     static func isMeaningfulName(_ name: String, model: String) -> Bool {
@@ -347,7 +356,8 @@ final class DeviceStore {
         getprop ro.product.model; getprop ro.build.version.release; getprop ro.build.characteristics; \
         cmd device_state print-states 2>/dev/null | grep -ciE "name='(CLOSED|FOLDED|OPENED|UNFOLDED|FLAT)"; \
         getprop ro.serialno; getprop ro.build.version.sdk; settings get global device_name 2>/dev/null; \
-        dumpsys battery | grep -E 'level:|powered:|status:'; wm size 2>/dev/null | tail -1; wm density 2>/dev/null | tail -1
+        dumpsys battery | grep -E 'level:|powered:|status:'; wm size 2>/dev/null | tail -1; wm density 2>/dev/null | tail -1; \
+        echo "oneui=$(getprop ro.build.version.oneui)"
         """
         guard let r = try? await ADB.run(["shell", script], serial: serial, timeout: 10), r.ok else { return }
         let lines = r.stdout.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -373,6 +383,7 @@ final class DeviceStore {
                 if wh.count == 2 { screen = (wh[0], wh[1]) }
             }
             if line.contains("density:"), let v = line.split(separator: ":").last { density = Double(v.trimmingCharacters(in: .whitespaces)) }
+            if line.hasPrefix("oneui=") { d.oneUI = Int(line.dropFirst("oneui=".count)) } // e.g. 80000 = One UI 8.0
         }
         // Not every tablet says so in its build characteristics: Android's own rule is a screen at least
         // 600 dp across its shorter side.

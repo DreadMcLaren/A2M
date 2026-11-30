@@ -473,6 +473,9 @@ struct DeviceCard: View {
                                 Button("USB Cable", systemImage: "cable.connector") { onMirror(device.usbLink?.serial) }
                             }
                         }
+                        if ready, let kind = device.desktopKind {
+                            Button(kind.openTitle, systemImage: kind.symbol) { MirrorManager.shared.openDesktop(device) }
+                        }
                         if ready && device.hasCable && !device.hasWiFi && !device.isEmulator {
                             Button("Set Up Wi‑Fi", systemImage: "wifi") { Task { await wireless.retry(device) } }
                         }

@@ -13,19 +13,26 @@ enum DeviceSetting: String, CaseIterable {
     case screenOffTimeout
     /// Android's "Show taps" (only when that option is on in A2M's settings).
     case showTouches
+    /// The developer setting that shows Android's desktop on extra screens (experimental Desktop Mode,
+    /// only with the user's OK).
+    case forceDesktopMode
 
     var key: String {
         switch self {
         case .screenOffTimeout: return "screen_off_timeout"
         case .showTouches: return "show_touches"
+        case .forceDesktopMode: return "force_desktop_mode_on_external_displays"
         }
     }
+
+    /// Android's settings table it lives in.
+    var namespace: String { self == .forceDesktopMode ? "global" : "system" }
 
     /// The value A2M sets while mirroring.
     var mirroringValue: String {
         switch self {
         case .screenOffTimeout: return "86400000" // 24 hours
-        case .showTouches: return "1"
+        case .showTouches, .forceDesktopMode: return "1"
         }
     }
 
@@ -34,7 +41,7 @@ enum DeviceSetting: String, CaseIterable {
         if value == "null" { return true }
         switch self {
         case .screenOffTimeout: return value.range(of: #"^[0-9]{1,12}$"#, options: .regularExpression) != nil
-        case .showTouches: return value == "0" || value == "1"
+        case .showTouches, .forceDesktopMode: return value == "0" || value == "1"
         }
     }
 }
@@ -93,7 +100,7 @@ enum DeviceSettings {
             }
         }
         guard !settings.isEmpty else { return }
-        let read = settings.map { "echo \"\($0.key)=$(settings get system \($0.key))\"" }.joined(separator: "; ")
+        let read = settings.map { "echo \"\($0.key)=$(settings get \($0.namespace) \($0.key))\"" }.joined(separator: "; ")
         guard let r = try? await ADB.run(["shell", read], serial: serial, timeout: 8), r.ok else { return }
         var current: [String: String] = [:]
         for line in r.stdout.split(separator: "\n") {
@@ -118,7 +125,7 @@ enum DeviceSettings {
             saved[deviceID] = mine.isEmpty ? nil : mine
         }
         guard !toSet.isEmpty else { return }
-        let put = toSet.map { "settings put system \($0.key) \($0.mirroringValue)" }.joined(separator: "; ")
+        let put = toSet.map { "settings put \($0.namespace) \($0.key) \($0.mirroringValue)" }.joined(separator: "; ")
         _ = try? await ADB.run(["shell", put], serial: serial, timeout: 8)
     }
 
@@ -128,9 +135,10 @@ enum DeviceSettings {
         guard let mine = withSaved({ $0[deviceID] }), !mine.isEmpty else { return nil }
         let steps: [String] = only.compactMap { setting in
             guard let original = mine[setting.key], setting.isValid(original) else { return nil }
-            let putBack = original == "null" ? "settings delete system \(setting.key)"
-                                             : "settings put system \(setting.key) \(original)"
-            return "[ \"$(settings get system \(setting.key))\" = \(setting.mirroringValue) ] && \(putBack)"
+            let ns = setting.namespace
+            let putBack = original == "null" ? "settings delete \(ns) \(setting.key)"
+                                             : "settings put \(ns) \(setting.key) \(original)"
+            return "[ \"$(settings get \(ns) \(setting.key))\" = \(setting.mirroringValue) ] && \(putBack)"
         }
         return steps.isEmpty ? nil : steps.joined(separator: "; ")
     }
@@ -149,7 +157,9 @@ enum DeviceSettings {
         ADB.detached(["shell", script + "; true"], serial: serial)
         Task {
             try? await Task.sleep(for: .seconds(1.5))
-            let read = mine.keys.sorted().map { "settings get system \($0)" }.joined(separator: "; ")
+            let read = mine.keys.sorted().map { key in
+                "settings get \(DeviceSetting.allCases.first { $0.key == key }?.namespace ?? "system") \(key)"
+            }.joined(separator: "; ")
             guard let r = try? await ADB.run(["shell", read], serial: serial, timeout: 8), r.ok,
                   currentEpoch(deviceID) == epoch else { return } // unreachable, or a new session began
             // Done when none of the settings still has A2M's value (put back, or changed on the phone).

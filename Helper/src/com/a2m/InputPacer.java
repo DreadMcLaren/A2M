@@ -143,9 +143,15 @@ public final class InputPacer {
         int pid = android.os.Process.myPid();
         File dir = new File("/data/local/tmp");
         // Files left by watchers that couldn't finish (e.g. the phone restarted): stale, never run them now —
-        // A2M has already set up the current session, which they would undo.
+        // A2M has already set up the current session, which they would undo. A file whose helper is still
+        // running belongs to another live session of this phone (a phone and a desktop window): keep it.
         File[] old = dir.listFiles((d, name) -> name.startsWith("a2m-cleanup-") && name.endsWith(".sh"));
-        if (old != null) for (File f : old) f.delete();
+        if (old != null) for (File f : old) {
+            String n = f.getName();
+            String owner = n.substring("a2m-cleanup-".length(), n.length() - ".sh".length());
+            boolean alive = owner.matches("[0-9]+") && new File("/proc/" + owner).exists();
+            if (!alive) f.delete();
+        }
         cleanupFile = new File(dir, "a2m-cleanup-" + pid + ".sh");
         String f = cleanupFile.getPath();
         String watch = "while kill -0 " + pid + " 2>/dev/null; do sleep 1; done; "
@@ -175,6 +181,9 @@ public final class InputPacer {
             System.out.println("warn cleanup " + e);
             return;
         }
+        // Only the shell user may read or change the steps this phone runs later.
+        tmp.setReadable(false, false); tmp.setWritable(false, false); tmp.setExecutable(false, false);
+        tmp.setReadable(true, true); tmp.setWritable(true, true);
         if (!tmp.renameTo(cleanupFile)) System.out.println("warn cleanup rename");
     }
 

@@ -48,7 +48,9 @@ final class MirrorSession {
     var unlockPanelDismissed = false {
         didSet { if unlockPanelDismissed && !oldValue { onKeyboardToPhone?() } }
     }
-    var showsUnlockPanel: Bool { phase == .running && deviceLocked && !unlockPanelDismissed }
+    /// A desktop's lock panel can't be dismissed: Android keeps a desktop screen usable while the phone is
+    /// locked, so A2M keeps it covered (and ignores its input) until the phone is unlocked.
+    var showsUnlockPanel: Bool { phase == .running && deviceLocked && (isDesktop || !unlockPanelDismissed) }
     /// Called when the unlock panel goes away, so the window gives the keyboard back to the phone.
     @ObservationIgnored var onKeyboardToPhone: (() -> Void)?
     /// Set for foldables; drives the outer/inner screen picker.
@@ -136,10 +138,25 @@ final class MirrorSession {
     @ObservationIgnored var autoRetryCount = 0
     @ObservationIgnored var nextAutoRetry = Date.distantPast
 
-    init(serial: String, deviceID: String, title: String) {
+    /// Set for a desktop window (Samsung DeX / Desktop Mode): mirrors a virtual screen A2M creates on the
+    /// phone instead of the phone's own screen. The phone window and a desktop window can be open together.
+    let desktop: DesktopKind?
+    var isDesktop: Bool { desktop != nil }
+    /// The desktop's virtual screen (set by its window from the Mac screen it opens on).
+    @ObservationIgnored var desktopGeometry: DesktopMode.Geometry?
+    /// What the window shows as its title.
+    var windowTitle: String { desktop.map { "\($0.title) · \(title)" } ?? title }
+    /// Phone settings this session needs while it runs (see DeviceSettings); other windows of the same
+    /// phone keep them in place while any of them still needs them.
+    @ObservationIgnored private(set) var wantedSettings: [DeviceSetting] = []
+    /// This session captures the phone's audio (only one window per phone does, so they don't clash).
+    @ObservationIgnored private(set) var capturesAudio = false
+
+    init(serial: String, deviceID: String, title: String, desktop: DesktopKind? = nil) {
         self.serial = serial
         self.deviceID = deviceID
         self.title = title
+        self.desktop = desktop
         if let saved = UserDefaults.standard.string(forKey: screenChoiceKey).flatMap(ScreenChoice.init(rawValue:)) {
             screenChoice = saved
         }
@@ -175,7 +192,8 @@ final class MirrorSession {
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical],
                                                              reason: "Mirroring an Android device")
         }
-        phase = .connecting(isWireless ? "Connecting to \(title) over Wi‑Fi…" : "Connecting to \(title)…")
+        phase = .connecting(desktop.map { "Starting \($0.title) on \(title)…" }
+                            ?? (isWireless ? "Connecting to \(title) over Wi‑Fi…" : "Connecting to \(title)…"))
         onReset?()
         Task { await self.run(gen) }
     }
@@ -191,11 +209,22 @@ final class MirrorSession {
     /// Puts back everything A2M changed on the phone for mirroring: whenever mirroring ends — closed, or
     /// failed (the error may stay on screen for a long time, and a retry sets things up again).
     private func restorePhone() {
-        // Never leave a foldable stuck on a forced screen once we stop mirroring it.
-        if foldInfo != nil, screenChoice != .automatic { Foldable.release(serial: serial, deviceID: deviceID) }
+        if !isDesktop {
+            // The phone window's own changes to the phone's screen: a forced screen and a held rotation.
+            if foldInfo != nil, screenChoice != .automatic { Foldable.release(serial: serial, deviceID: deviceID) }
+            RotationLock.restore(serial: serial, deviceID: deviceID)
+        }
+        let others = MirrorManager.shared.otherSessions(of: deviceID, besides: self)
+        guard others.isEmpty else {
+            // Another window of this phone is still open: keep what it needs, put back only the rest
+            // (e.g. the experimental desktop setting once its window closes).
+            let needed = DeviceSetting.allCases.filter { setting in others.contains { $0.wantedSettings.contains(setting) } }
+            let serial = serial, deviceID = deviceID
+            Task { await DeviceSettings.apply(needed, serial: serial, deviceID: deviceID) }
+            return
+        }
         Foldable.restoreFoldLock(serial: serial, deviceID: deviceID) // the phone's own lock-on-fold setting
-        RotationLock.restore(serial: serial, deviceID: deviceID)     // …and its own auto-rotate
-        DeviceSettings.restore(serial: serial, deviceID: deviceID)   // …and its screen timeout and Show taps
+        DeviceSettings.restore(serial: serial, deviceID: deviceID)   // …and its timeout, Show taps, desktop setting
     }
 
     private func endActivity() {
@@ -263,7 +292,7 @@ final class MirrorSession {
                     return
                 }
             }
-            if let info = foldInfo, screenChoice != .automatic {
+            if !isDesktop, let info = foldInfo, screenChoice != .automatic { // the phone window's choice
                 let target = screenChoice == .outer ? info.outer.id : info.inner.id
                 let before = await Foldable.status(serial: serial)
                 if await Foldable.apply(screenChoice, info: info, serial: serial, deviceID: deviceID) == nil, before?.committed != target {
@@ -280,8 +309,15 @@ final class MirrorSession {
             // Phone settings A2M changes while mirroring: saved first, always put back (see DeviceSettings).
             // scrcpy can do this itself, but its clean-up is lost if the phone restarts or the link drops at
             // the wrong moment, and a quick restart can make it save A2M's value as the phone's own.
-            let changes = (o.stayAwake ? [DeviceSetting.screenOffTimeout] : []) + (o.showTouches ? [.showTouches] : [])
-            await DeviceSettings.apply(changes, serial: serial, deviceID: deviceID)
+            var changes = (o.stayAwake ? [DeviceSetting.screenOffTimeout] : []) + (o.showTouches ? [.showTouches] : [])
+            if desktop == .experimental { changes.append(.forceDesktopMode) } // with the user's OK (DesktopMode)
+            wantedSettings = changes
+            // Together with what other windows of this phone need, so none of theirs is put back.
+            let others = MirrorManager.shared.otherSessions(of: deviceID, besides: self)
+            let needed = DeviceSetting.allCases.filter { setting in
+                changes.contains(setting) || others.contains { $0.wantedSettings.contains(setting) }
+            }
+            await DeviceSettings.apply(needed, serial: serial, deviceID: deviceID)
             guard gen == generation else {
                 if phase == .stopped { DeviceSettings.restore(serial: serial, deviceID: deviceID) }
                 return
@@ -295,12 +331,21 @@ final class MirrorSession {
                 "video_codec=\(o.codec)",
                 "video_bit_rate=\(o.bitRateMbps * 1_000_000)",
             ]
-            if o.maxSize > 0 { args.append("max_size=\(o.maxSize)") }
+            if let g = desktopGeometry, isDesktop {
+                // A virtual screen of its own, sized for the Mac (DesktopMode.geometry); when it closes,
+                // apps still open on it move to the phone's screen instead of being closed.
+                args += ["new_display=\(g.width)x\(g.height)/\(g.dpi)", "vd_system_decorations=true",
+                         "vd_destroy_content=false"]
+            } else if o.maxSize > 0 {
+                args.append("max_size=\(o.maxSize)")
+            }
             // No cap = the phone's own rate. Capping a 90/120 Hz screen makes the encoder drop frames
             // unevenly (judder); extra frames are paced smoothly onto the Mac's display instead.
             if o.maxFps > 0 { args.append("max_fps=\(o.maxFps)") }
-            if displayId != 0 { args.append("display_id=\(displayId)") }
-            if o.audio { args.append("audio_codec=raw") } else { args.append("audio=false") }
+            if displayId != 0, !isDesktop { args.append("display_id=\(displayId)") }
+            // One window per phone plays its audio: a second capture would clash with the first.
+            capturesAudio = o.audio && !others.contains { $0.capturesAudio }
+            if capturesAudio { args.append("audio_codec=raw") } else { args.append("audio=false") }
             if o.powerOffOnClose { args.append("power_off_on_close=true") }
 
             logLock.withLock { serverLog = [] }
@@ -318,7 +363,7 @@ final class MirrorSession {
             serverStdin = stdin
             serverStarted = true
 
-            let wantAudio = o.audio
+            let wantAudio = capturesAudio
             let sockets = try await Task.detached(priority: .userInitiated) { [weak self] () throws -> (TCPSocket, TCPSocket?, TCPSocket, String) in
                 guard let self else { throw SocketError.closed }
                 return try self.connect(port: port, audio: wantAudio, gen: gen)
@@ -374,12 +419,14 @@ final class MirrorSession {
 
     func syncPhoneCleanup() {
         guard let helper = touchHelper, helper.isReady else { return }
-        let wanted: [(String, String?)] = [
+        var wanted: [(String, String?)] = [
             ("fold", Foldable.foldLockCleanupScript(deviceID: deviceID)),
-            ("rotation", RotationLock.cleanupScript(deviceID: deviceID)),
-            ("screen", Foldable.forcedScreenCleanupScript(deviceID: deviceID)),
             ("settings", DeviceSettings.restoreScript(deviceID: deviceID)),
         ]
+        if !isDesktop { // the phone window's own changes to the phone's screen
+            wanted += [("rotation", RotationLock.cleanupScript(deviceID: deviceID)),
+                       ("screen", Foldable.forcedScreenCleanupScript(deviceID: deviceID))]
+        }
         for (key, script) in wanted where sentCleanup[key] != script {
             helper.setCleanup(key, script: script)
             sentCleanup[key] = script
@@ -569,9 +616,18 @@ final class MirrorSession {
         guard gen == generation else { return }
         phase = .running
         autoRetryCount = 0
-        if foldInfo != nil { announceFoldableOnce() }
         if isWireless { startLivenessCheck(gen) }
         startPowerWatch(gen)
+        // The rest concerns the phone's own screen: the phone window's job, not a desktop's.
+        guard !isDesktop else {
+            let tipKey = "DesktopTipShown"
+            if !UserDefaults.standard.bool(forKey: tipKey) {
+                UserDefaults.standard.set(true, forKey: tipKey)
+                showToast("cursorarrow.click.2", "Right-click opens menus, scroll to scroll. Close this window to end \(desktop?.title ?? "the desktop") — open apps move to the phone.", duration: 7)
+            }
+            return
+        }
+        if foldInfo != nil { announceFoldableOnce() }
         if screenChoice != .automatic, foldInfo != nil { startHingeWatch() }
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -842,6 +898,9 @@ final class MirrorSession {
     // MARK: - Input
 
     func send(_ message: ControlMessage) {
+        // A locked phone stays locked from the Mac too: Android keeps a desktop screen usable while the
+        // phone is locked, so a desktop window passes on nothing but waking it until it's unlocked.
+        if isDesktop, deviceLocked, !Self.allowedWhileLocked(message) { return }
         if case let .touch(action, pointer, x, y, width, height, _, _, _) = message {
             sendTouch(action, pointer: pointer, x: x, y: y, width: width, height: height,
                       time: ProcessInfo.processInfo.systemUptime, paced: false)
@@ -861,6 +920,25 @@ final class MirrorSession {
     /// Sends a touch. `time` is when it happened (NSEvent.timestamp). A `paced` gesture (scrolling, pinching)
     /// is replayed on the phone a small, measured delay later so it moves as evenly as it was made; an
     /// unpaced one (a click) is used the moment it arrives.
+    private static func allowedWhileLocked(_ message: ControlMessage) -> Bool {
+        switch message {
+        case let .keycode(_, keycode, _, _): return keycode == AndroidKey.wakeup || keycode == AndroidKey.power
+        case .setClipboard, .setDisplayPower, .resetVideo: return true
+        default: return false
+        }
+    }
+
+    /// The desktop window's mouse: a real pointer (hover, buttons) on the virtual screen, sent straight to
+    /// the mirroring server, which knows which screen it's for. Nothing goes through while the phone is locked.
+    func sendMouse(_ action: AndroidMotionAction, x: Int32, y: Int32, width: UInt16, height: UInt16,
+                   actionButton: UInt32, buttons: UInt32) {
+        guard isDesktop, !deviceLocked || action == .up, let socket = controlSocket else { return }
+        let data = ControlMessage.touch(action: action, pointer: Scrcpy.pointerMouse, x: x, y: y, width: width, height: height,
+                                        pressure: action == .down || (action == .move && buttons != 0) ? 1 : 0,
+                                        actionButton: actionButton, buttons: buttons).serialize()
+        controlQueue.async { try? socket.write(data) }
+    }
+
     func sendTouch(_ action: AndroidMotionAction, pointer: UInt64, x: Int32, y: Int32, width: UInt16, height: UInt16,
                    time: TimeInterval, paced: Bool) {
         // A gesture that started the ordinary way (before the helper was up) finishes that way; a new
@@ -872,7 +950,9 @@ final class MirrorSession {
             controlQueue.async { try? socket.write(cancel) }
             ordinaryPointers.removeAll()
         }
-        if let helper = touchHelper, helper.isReady, ordinaryPointers.isEmpty {
+        // The helper injects on the phone's own screen; a desktop window's input goes through scrcpy, which
+        // knows its virtual screen.
+        if !isDesktop, let helper = touchHelper, helper.isReady, ordinaryPointers.isEmpty {
             helper.touch(action, pointer: pointer == Scrcpy.pointerVirtualFinger ? 1 : 0, x: x, y: y,
                          width: width, height: height, time: time, pacing: paced ? playbackSmoothing : 0,
                          display: displayId)
@@ -882,7 +962,7 @@ final class MirrorSession {
         case .down: ordinaryPointers.insert(pointer)
         case .up: ordinaryPointers.remove(pointer)
         case .cancel: ordinaryPointers.removeAll()
-        case .move: break
+        case .move, .hoverMove: break
         }
         guard let socket = controlSocket else { return }
         let data = ControlMessage.touch(action: action, pointer: pointer, x: x, y: y, width: width, height: height,
@@ -912,7 +992,7 @@ final class MirrorSession {
     /// Turns the phone between portrait and landscape and holds it there (auto-rotate would undo it
     /// at once otherwise). The phone's own rotation settings come back when mirroring ends.
     func rotate() {
-        guard !rotating else { return } // one at a time, so a quick double press can't turn it the same way twice
+        guard !isDesktop, !rotating else { return } // one at a time, so a quick double press can't turn it the same way twice
         wakeForInput()
         // The hold applies to the phone's main screen; another display (e.g. DeX) gets a one-off rotate.
         guard displayId == 0 else { send(.rotateDevice); return }
@@ -957,6 +1037,9 @@ final class MirrorSession {
         send(.backOrScreenOn(.down))
         send(.backOrScreenOn(.up))
     }
+
+    /// The desktop window's current picture (set by its window), for screenshots.
+    @ObservationIgnored var captureFrame: (() -> CGImage?)?
 
     func toggleScreen() {
         litForUnlock = false // the user chose; don't darken it later on their behalf
@@ -1129,15 +1212,27 @@ final class MirrorSession {
             try? await Task.sleep(for: .milliseconds(900)) // let the screen draw before capturing
         }
         do {
-            let r = try await ADB.run(["exec-out", "screencap", "-p"], serial: serial, timeout: 20)
-            guard r.ok, r.data.count > 100 else { throw ADBError.failed(r.combined) }
+            let png: Data
+            if isDesktop {
+                // The phone's screenshot tool only sees its own screen: take the desktop's current picture.
+                guard let frame = captureFrame?(),
+                      let data = NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:]) else {
+                    throw ADBError.failed("no picture")
+                }
+                png = data
+            } else {
+                let r = try await ADB.run(["exec-out", "screencap", "-p"], serial: serial, timeout: 20)
+                guard r.ok, r.data.count > 100 else { throw ADBError.failed(r.combined) }
+                png = r.data
+            }
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-            let name = "\(title) \(formatter.string(from: Date())).png".replacingOccurrences(of: "/", with: "-")
-            let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
-            let url = desktop.appendingPathComponent(name)
-            try r.data.write(to: url)
-            if let image = NSImage(data: r.data) {
+            let name = "\(windowTitle) \(formatter.string(from: Date())).png"
+                .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+            let desktopFolder = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
+            let url = desktopFolder.appendingPathComponent(name)
+            try png.write(to: url)
+            if let image = NSImage(data: png) {
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.writeObjects([image])

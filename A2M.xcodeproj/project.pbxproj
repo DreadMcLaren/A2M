@@ -37,6 +37,7 @@
 		D62266284922E127C1BD6189 /* ThirdPartyNotices.txt in Resources */ = {isa = PBXBuildFile; fileRef = D23A9D9BBA87359E6DC3D2F7 /* ThirdPartyNotices.txt */; };
 		E28782D394B8C6D9FD646C50 /* DeviceListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A32C17FBA62E3FD557725FA8 /* DeviceListView.swift */; };
 		E936A3D9F1D86FFB57780522 /* WirelessPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93EEFBBF83C944403A3B39CD /* WirelessPairing.swift */; };
+		ED1E55068EE1C54E9432957D /* DesktopMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 210F67ECB39CC9FD577AF95C /* DesktopMode.swift */; };
 		EE13F34C5465FCE7470BCABB /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A441CAD297DDDA7104DFB6D9 /* PairingView.swift */; };
 		F4E4C2800F215815E7E2C353 /* PlatformToolsInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0FAADBCA902539898490C0 /* PlatformToolsInstaller.swift */; };
 		F6B6D39ECDF509A9B7885519 /* A2MApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7283B463FF713388A05B129 /* A2MApp.swift */; };
@@ -48,6 +49,7 @@
 		137D2A165FFBC51C66435724 /* Preferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Preferences.swift; sourceTree = "<group>"; };
 		154366C52AAD3504B4AFAA55 /* WirelessManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WirelessManager.swift; sourceTree = "<group>"; };
 		174391B76638103472D79697 /* Cookie-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Cookie-Regular.ttf"; sourceTree = "<group>"; };
+		210F67ECB39CC9FD577AF95C /* DesktopMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopMode.swift; sourceTree = "<group>"; };
 		2A0FAADBCA902539898490C0 /* PlatformToolsInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformToolsInstaller.swift; sourceTree = "<group>"; };
 		376A1F26A38D8B77CBB5B9A7 /* TouchHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchHelper.swift; sourceTree = "<group>"; };
 		3AD58E36AFF187F901BAC677 /* DeviceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceStore.swift; sourceTree = "<group>"; };
@@ -105,6 +107,7 @@
 			children = (
 				0E05D66A12CA8D4697F4A3E3 /* ADB.swift */,
 				80D8CA199159B5D3769696E6 /* AudioPlayer.swift */,
+				210F67ECB39CC9FD577AF95C /* DesktopMode.swift */,
 				9E596610CC46E18B2C463C57 /* DevicePictures.swift */,
 				460DB7E82EA9CF36B73B40F1 /* DeviceSettings.swift */,
 				3AD58E36AFF187F901BAC677 /* DeviceStore.swift */,
@@ -263,6 +266,7 @@
 				11DF35AD3EFA38D2C543DB4C /* ADB.swift in Sources */,
 				2825F08B8B1892A1F79DF9B1 /* AboutSettingsView.swift in Sources */,
 				C419F443F029CDD113F3904F /* AudioPlayer.swift in Sources */,
+				ED1E55068EE1C54E9432957D /* DesktopMode.swift in Sources */,
 				E28782D394B8C6D9FD646C50 /* DeviceListView.swift in Sources */,
 				16264BF29E8ECF539EA9C792 /* DevicePictures.swift in Sources */,
 				236A1B35CD01C88D61136CA9 /* DeviceSettings.swift in Sources */,

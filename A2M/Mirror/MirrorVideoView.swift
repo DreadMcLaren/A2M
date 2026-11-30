@@ -1,10 +1,13 @@
 import AppKit
 import AVFoundation
+import CoreImage
 
 /// Hosts the hardware-decoded video layer and translates Mac input into Android input.
 final class MirrorVideoView: NSView {
     let displayLayer = AVSampleBufferDisplayLayer()
-    weak var session: MirrorSession?
+    weak var session: MirrorSession? {
+        didSet { updateTrackingAreas() } // a desktop window tracks the pointer (hover)
+    }
 
     private var touchActive = false
     private var pinch: (center: CGPoint, distance: CGFloat, scale: CGFloat, size: CGSize)?
@@ -222,6 +225,8 @@ final class MirrorVideoView: NSView {
                                 pressure: 0, actionButton: 0, buttons: 0))
         }
         touchActive = false
+        releaseMouseButtons()
+        updateCursor(over: false)
         endPinch()
         endScrollDrag(fling: false)
         for code in heldKeys.values {
@@ -246,6 +251,7 @@ final class MirrorVideoView: NSView {
     }
 
     override func magnify(with event: NSEvent) {
+        guard !isDesktop else { return } // a desktop has no two-finger zoom; apps zoom with ⌘+/⌘−
         switch event.phase {
         case .began:
             endScrollDrag(fling: false)
@@ -280,6 +286,7 @@ final class MirrorVideoView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        if isDesktop { mouseButton(event, AndroidButton.primary, down: true); return }
         endScrollDrag(fling: false)
         guard pinch == nil, let p = devicePoint(event), p.inside else { return }
         session?.wakeForInput()
@@ -288,21 +295,49 @@ final class MirrorVideoView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if isDesktop { mouseMove(event); return }
         guard touchActive, let p = devicePoint(event) else { return }
         sendTouch(.move, p, at: event.timestamp)
     }
 
     override func mouseUp(with event: NSEvent) {
+        if isDesktop { mouseButton(event, AndroidButton.primary, down: false); return }
         guard touchActive else { return }
         touchActive = false
         if let p = devicePoint(event) { sendTouch(.up, p, at: event.timestamp) }
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        // A desktop's right-click opens context menus, as on a computer; on the phone it's Back.
+        if isDesktop { mouseButton(event, AndroidButton.secondary, down: true); return }
         session?.back()
     }
 
+    override func rightMouseUp(with event: NSEvent) {
+        if isDesktop { mouseButton(event, AndroidButton.secondary, down: false) }
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        if isDesktop { mouseMove(event) }
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        if isDesktop, let button = Self.desktopButton(event.buttonNumber) { mouseButton(event, button, down: false) }
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        if isDesktop { mouseMove(event) }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if isDesktop { mouseMove(event) }
+    }
+
     override func otherMouseDown(with event: NSEvent) {
+        if isDesktop {
+            if let button = Self.desktopButton(event.buttonNumber) { mouseButton(event, button, down: true) }
+            return
+        }
         session?.wakeForInput()
         switch event.buttonNumber {
         case 2: session?.home()
@@ -313,6 +348,17 @@ final class MirrorVideoView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        if isDesktop {
+            // A desktop scrolls like a computer: wheel and trackpad (with its momentum) send scroll events
+            // where the pointer is. Trackpad deltas are in points; ten of them make about one wheel notch.
+            guard let p = devicePoint(event), p.inside else { return }
+            let scale: CGFloat = event.hasPreciseScrollingDeltas ? 0.1 : 1
+            let dx = -event.scrollingDeltaX * scale, dy = event.scrollingDeltaY * scale
+            guard dx != 0 || dy != 0 else { return }
+            session?.send(.scroll(x: p.x, y: p.y, width: p.w, height: p.h,
+                                  h: Float(max(-16, min(16, dx))), v: Float(max(-16, min(16, dy))), buttons: mouseButtons))
+            return
+        }
         // Trackpad / Magic Mouse: drive a virtual finger, so content follows your fingers pixel for pixel
         // and the phone's own fling carries it on when you let go — just like scrolling on the phone.
         if event.hasPreciseScrollingDeltas && (event.phase != [] || event.momentumPhase != []) {
@@ -631,6 +677,101 @@ final class MirrorVideoView: NSView {
                             at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         session?.sendTouch(action, pointer: pointer, x: Int32(p.x.rounded()), y: Int32(p.y.rounded()),
                            width: UInt16(size.width), height: UInt16(size.height), time: time, paced: true)
+    }
+
+    // MARK: - Desktop mouse (Samsung DeX / Desktop Mode)
+    //
+    // A desktop window drives a real mouse pointer on the phone's virtual screen: hover, left/right/middle
+    // and back/forward buttons, dragging with any of them held, and scrolling — as a mouse on a computer
+    // plugged into the phone would.
+
+    private var isDesktop: Bool { session?.isDesktop == true }
+    /// Mouse buttons held down on the desktop (AndroidButton bits).
+    private var mouseButtons: UInt32 = 0
+    private var hoverArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        hoverArea = nil
+        guard isDesktop else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    /// Mac mouse button numbers 2, 3, 4 are the middle, back and forward buttons.
+    private static func desktopButton(_ number: Int) -> UInt32? {
+        switch number {
+        case 2: return AndroidButton.tertiary
+        case 3: return AndroidButton.back
+        case 4: return AndroidButton.forward
+        default: return nil
+        }
+    }
+
+    private func mouseButton(_ event: NSEvent, _ button: UInt32, down: Bool) {
+        guard let session, let p = devicePoint(event) else { return }
+        if down {
+            guard p.inside, mouseButtons & button == 0 else { return }
+            if mouseButtons == 0 { session.wakeForInput() }
+            mouseButtons |= button
+            session.sendMouse(.down, x: p.x, y: p.y, width: p.w, height: p.h, actionButton: button, buttons: mouseButtons)
+        } else {
+            guard mouseButtons & button != 0 else { return } // pressed outside the picture: nothing to release
+            mouseButtons &= ~button
+            session.sendMouse(.up, x: p.x, y: p.y, width: p.w, height: p.h, actionButton: button, buttons: mouseButtons)
+        }
+    }
+
+    // One pointer, not two: Android draws its own mouse pointer on the desktop (it follows the hover), so
+    // the Mac's cursor hides while it's over the live picture — and comes back over the title bar, when a
+    // status or lock panel is up, and whenever the window isn't the active one.
+    private var cursorHidden = false
+
+    private func updateCursor(over picture: Bool) {
+        let hide = isDesktop && picture && window?.isKeyWindow == true
+            && session?.phase == .running && session?.showsUnlockPanel == false
+        guard hide != cursorHidden else { return }
+        cursorHidden = hide
+        if hide { NSCursor.hide() } else { NSCursor.unhide() }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        updateCursor(over: false)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { updateCursor(over: false) } // never leave the cursor hidden after the window goes
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    /// Hover with no button held; a drag with any held (clamped to the picture's edge).
+    private func mouseMove(_ event: NSEvent) {
+        updateCursor(over: devicePoint(event)?.inside == true)
+        guard let session, let p = devicePoint(event), mouseButtons != 0 || p.inside else { return }
+        session.sendMouse(mouseButtons == 0 ? .hoverMove : .move, x: p.x, y: p.y, width: p.w, height: p.h,
+                          actionButton: 0, buttons: mouseButtons)
+    }
+
+    /// Lets go of every held mouse button (the window lost focus mid-drag, or closed).
+    private func releaseMouseButtons() {
+        guard mouseButtons != 0, let session, session.videoSize.width > 0 else { mouseButtons = 0; return }
+        let w = UInt16(session.videoSize.width), h = UInt16(session.videoSize.height)
+        for button in [AndroidButton.primary, AndroidButton.secondary, AndroidButton.tertiary,
+                       AndroidButton.back, AndroidButton.forward] where mouseButtons & button != 0 {
+            mouseButtons &= ~button
+            session.sendMouse(.up, x: Int32(w / 2), y: Int32(h / 2), width: w, height: h,
+                              actionButton: button, buttons: mouseButtons)
+        }
+    }
+
+    /// The picture on screen right now (for a desktop window's screenshots).
+    func currentFrameImage() -> CGImage? {
+        guard let buffer = displayLayer.sampleBufferRenderer.displayedPixelBuffer() else { return nil }
+        let image = CIImage(cvPixelBuffer: buffer)
+        return CIContext().createCGImage(image, from: image.extent)
     }
 
     // MARK: - Keyboard
