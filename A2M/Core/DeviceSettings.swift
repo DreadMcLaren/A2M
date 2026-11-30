@@ -44,6 +44,10 @@ enum DeviceSettings {
     private static let lock = NSLock()
     /// Bumped by every apply/restore, so a slow restore check can't undo a newer session's work.
     nonisolated(unsafe) private static var epochs: [String: Int] = [:]
+    /// When a restore was last sent: a new session waits for it to land before setting things up, so a
+    /// late restore can't undo the new session's values (closing and reopening a window quickly).
+    nonisolated(unsafe) private static var lastRestore: [String: Date] = [:]
+    static let restoreSettleTime: TimeInterval = 1.5
 
     private static func withSaved<T>(_ body: (inout [String: [String: String]]) -> T) -> T {
         lock.lock(); defer { lock.unlock() }
@@ -70,8 +74,25 @@ enum DeviceSettings {
 
     /// Sets A2M's mirroring value for each setting, saving the phone's own value first.
     static func apply(_ settings: [DeviceSetting], serial: String, deviceID: String) async {
-        guard !settings.isEmpty else { return }
+        if let sent = lock.withLock({ lastRestore[deviceID] }) {
+            let wait = restoreSettleTime - Date().timeIntervalSince(sent)
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        }
         _ = bumpEpoch(deviceID) // a restore still being checked now leaves the saved values alone
+        // Settings saved earlier but not wanted this time (e.g. Show taps was switched off in A2M's settings
+        // while the phone still had it on): put those back now, rather than when mirroring ends.
+        let unwanted = withSaved { saved in
+            (saved[deviceID] ?? [:]).keys.compactMap { key in DeviceSetting.allCases.first { $0.key == key } }
+        }.filter { !settings.contains($0) }
+        if !unwanted.isEmpty, let script = restoreScript(deviceID: deviceID, only: unwanted),
+           (try? await ADB.run(["shell", script + "; true"], serial: serial, timeout: 8))?.ok == true {
+            withSaved { saved in
+                var mine = saved[deviceID] ?? [:]
+                for setting in unwanted { mine[setting.key] = nil }
+                saved[deviceID] = mine.isEmpty ? nil : mine
+            }
+        }
+        guard !settings.isEmpty else { return }
         let read = settings.map { "echo \"\($0.key)=$(settings get system \($0.key))\"" }.joined(separator: "; ")
         guard let r = try? await ADB.run(["shell", read], serial: serial, timeout: 8), r.ok else { return }
         var current: [String: String] = [:]
@@ -103,9 +124,9 @@ enum DeviceSettings {
 
     /// The shell steps that put the phone's own values back (each only if A2M's value is still in place),
     /// or nil when there's nothing to put back. Also handed to the phone as a safety net.
-    static func restoreScript(deviceID: String) -> String? {
+    static func restoreScript(deviceID: String, only: [DeviceSetting] = DeviceSetting.allCases) -> String? {
         guard let mine = withSaved({ $0[deviceID] }), !mine.isEmpty else { return nil }
-        let steps: [String] = DeviceSetting.allCases.compactMap { setting in
+        let steps: [String] = only.compactMap { setting in
             guard let original = mine[setting.key], setting.isValid(original) else { return nil }
             let putBack = original == "null" ? "settings delete system \(setting.key)"
                                              : "settings put system \(setting.key) \(original)"
@@ -124,6 +145,7 @@ enum DeviceSettings {
             return
         }
         let epoch = bumpEpoch(deviceID)
+        lock.withLock { lastRestore[deviceID] = Date() }
         ADB.detached(["shell", script + "; true"], serial: serial)
         Task {
             try? await Task.sleep(for: .seconds(1.5))

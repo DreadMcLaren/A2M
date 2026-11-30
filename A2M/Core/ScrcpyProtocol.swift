@@ -3,7 +3,20 @@ import Foundation
 /// Wire-protocol constants for scrcpy-server (matching the bundled server version).
 enum Scrcpy {
     static let serverVersion = "4.1"
-    static let deviceServerPath = "/data/local/tmp/scrcpy-server.jar"
+    /// Copies the server to the phone under a name of its own for one run. The server deletes its own file
+    /// as it starts, so with one shared name a quick restart could have the old run delete the copy the new
+    /// run had just made, before the new server loaded it (it then aborts). Copies left by runs that never
+    /// started (older than a minute, so never one being loaded) are swept up first.
+    static func pushServer(serial: String, runID: UInt32) async throws -> (path: String, result: ADB.Result) {
+        guard let url = Bundle.main.url(forResource: "scrcpy-server", withExtension: nil) else {
+            throw ADBError.failed("The mirroring server is missing from the app bundle.")
+        }
+        let path = String(format: "/data/local/tmp/a2m-scrcpy-%08x.jar", runID)
+        _ = try? await ADB.run(["shell", "find /data/local/tmp -maxdepth 1 -name 'a2m-scrcpy-*.jar' -mmin +1 -delete 2>/dev/null; true"],
+                               serial: serial, timeout: 8)
+        let result = try await ADB.run(["push", url.path, path], serial: serial, timeout: 60)
+        return (path, result)
+    }
 
     enum CodecID: UInt32 {
         case h264 = 0x6832_3634

@@ -170,6 +170,8 @@ enum Foldable {
     private static let foldLockLock = NSLock()
     /// Bumped by every keep-awake/restore, so a slow restore check can't undo a newer session's work.
     nonisolated(unsafe) private static var foldLockEpoch: [String: Int] = [:]
+    /// When a fold-lock restore was last sent (see DeviceSettings.lastRestore).
+    nonisolated(unsafe) private static var lastFoldLockRestore: [String: Date] = [:]
 
     private static func withSavedFoldLock<T>(_ body: (inout [String: String]) -> T) -> T {
         foldLockLock.lock(); defer { foldLockLock.unlock() }
@@ -201,6 +203,12 @@ enum Foldable {
 
     /// Keeps the phone awake and unlocked when the outer screen is chosen while mirroring.
     static func keepAwakeOnFold(serial: String, deviceID: String) async {
+        // Let a restore sent moments ago (window closed and reopened quickly) land first, so it can't
+        // undo this session's setting afterwards.
+        if let sent = foldLockLock.withLock({ lastFoldLockRestore[deviceID] }) {
+            let wait = DeviceSettings.restoreSettleTime - Date().timeIntervalSince(sent)
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        }
         _ = bumpFoldLockEpoch(deviceID) // any restore still being checked now leaves the saved value alone
         let get = "settings get system \(foldLockSetting)"
         var savedNow = false
@@ -233,6 +241,7 @@ enum Foldable {
         }
         let epoch = bumpFoldLockEpoch(deviceID)
         let key = foldLockSetting
+        foldLockLock.withLock { lastFoldLockRestore[deviceID] = Date() }
         ADB.detached(["shell", script], serial: serial)
         Task {
             try? await Task.sleep(for: .seconds(1.5))
@@ -280,10 +289,12 @@ struct DisplayInfo: Equatable, Identifiable {
         id == 0 ? "Main Display (\(width)×\(height))" : "Display \(id) (\(width)×\(height))"
     }
 
-    /// Asks scrcpy-server (already pushed to the device) to list the displays it can capture.
+    /// Asks scrcpy-server to list the displays it can capture (from a copy of its own, see pushServer).
     static func list(serial: String) async -> [DisplayInfo] {
-        let scid = String(format: "%08x", UInt32.random(in: 1..<0x7FFF_FFFF))
-        let cmd = "CLASSPATH=\(Scrcpy.deviceServerPath) app_process / com.genymobile.scrcpy.Server \(Scrcpy.serverVersion) scid=\(scid) log_level=info list_displays=true"
+        let runID = UInt32.random(in: 1..<0x7FFF_FFFF)
+        guard let (path, push) = try? await Scrcpy.pushServer(serial: serial, runID: runID), push.ok else { return [] }
+        let cmd = "CLASSPATH=\(path) app_process / com.genymobile.scrcpy.Server \(Scrcpy.serverVersion) "
+            + String(format: "scid=%08x", runID) + " log_level=info list_displays=true; rm -f \(path)"
         guard let r = try? await ADB.run(["shell", cmd], serial: serial, timeout: 15) else { return [] }
         let text = r.stdout + "\n" + r.stderr
         guard let regex = try? NSRegularExpression(pattern: #"--display-id=(\d+)\s+\((\d+)x(\d+)\)"#) else { return [] }

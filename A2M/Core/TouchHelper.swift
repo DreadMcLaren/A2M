@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A2M's touch helper on the phone (Helper/src/com/a2m/InputPacer.java, bundled as a2m-input.jar).
@@ -27,8 +28,14 @@ final class TouchHelper: @unchecked Sendable {
     /// Copies the helper to the phone and starts it. Returns once it's running (or has failed).
     func start(serial: String) async {
         guard let jar = Bundle.main.url(forResource: "a2m-input", withExtension: "jar"),
-              let push = try? await ADB.run(["push", jar.path, Self.devicePath], serial: serial, timeout: 30),
-              push.ok, !lock.withLock({ stopped }) else { return }
+              let data = try? Data(contentsOf: jar) else { return }
+        // Copy it only when the phone's copy differs: an earlier session's helper may still be running from it.
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let check = try? await ADB.run(["shell", "sha256sum \(Self.devicePath) 2>/dev/null"], serial: serial, timeout: 8)
+        if check?.stdout.hasPrefix(hash) != true {
+            guard let push = try? await ADB.run(["push", jar.path, Self.devicePath], serial: serial, timeout: 30), push.ok else { return }
+        }
+        guard !lock.withLock({ stopped }) else { return }
         let started = AsyncStream<Bool>.makeStream()
         let (process, input): (Process, Pipe)
         do {

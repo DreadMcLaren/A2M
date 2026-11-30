@@ -182,14 +182,20 @@ final class MirrorSession {
 
     func stop() {
         _ = bumpGeneration()
+        restorePhone()
+        teardown()
+        endActivity()
+        phase = .stopped
+    }
+
+    /// Puts back everything A2M changed on the phone for mirroring: whenever mirroring ends — closed, or
+    /// failed (the error may stay on screen for a long time, and a retry sets things up again).
+    private func restorePhone() {
         // Never leave a foldable stuck on a forced screen once we stop mirroring it.
         if foldInfo != nil, screenChoice != .automatic { Foldable.release(serial: serial, deviceID: deviceID) }
         Foldable.restoreFoldLock(serial: serial, deviceID: deviceID) // the phone's own lock-on-fold setting
         RotationLock.restore(serial: serial, deviceID: deviceID)     // …and its own auto-rotate
         DeviceSettings.restore(serial: serial, deviceID: deviceID)   // …and its screen timeout and Show taps
-        teardown()
-        endActivity()
-        phase = .stopped
     }
 
     private func endActivity() {
@@ -225,14 +231,14 @@ final class MirrorSession {
     @MainActor
     private func run(_ gen: Int) async {
         do {
-            guard let serverURL = Bundle.main.url(forResource: "scrcpy-server", withExtension: nil) else {
-                throw ADBError.failed("The mirroring server is missing from the app bundle.")
-            }
-            let push = try await ADB.run(["push", serverURL.path, Scrcpy.deviceServerPath], serial: serial, timeout: 60)
+            let scid = UInt32.random(in: 1..<0x7FFF_FFFF)
+            let (serverPath, push) = try await Scrcpy.pushServer(serial: serial, runID: scid)
             guard push.ok else { throw ADBError.failed(Self.friendly(push.combined)) }
+            // Until the server starts (and deletes its file itself), a stop must remove this run's copy.
+            var serverStarted = false
+            defer { if !serverStarted { ADB.detached(["shell", "rm -f \(serverPath)"], serial: serial) } }
             guard gen == generation else { return }
 
-            let scid = UInt32.random(in: 1..<0x7FFF_FFFF)
             let socketName = String(format: "scrcpy_%08x", scid)
             let fwd = try await ADB.run(["forward", "tcp:0", "localabstract:\(socketName)"], serial: serial)
             guard fwd.ok, let port = UInt16(fwd.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) else {
@@ -281,7 +287,7 @@ final class MirrorSession {
                 return
             }
             var args = [
-                "shell", "CLASSPATH=\(Scrcpy.deviceServerPath)", "app_process", "/",
+                "shell", "CLASSPATH=\(serverPath)", "app_process", "/",
                 "com.genymobile.scrcpy.Server", Scrcpy.serverVersion,
                 String(format: "scid=%08x", scid),
                 "log_level=info",
@@ -310,6 +316,7 @@ final class MirrorSession {
             }
             serverProcess = process
             serverStdin = stdin
+            serverStarted = true
 
             let wantAudio = o.audio
             let sockets = try await Task.detached(priority: .userInitiated) { [weak self] () throws -> (TCPSocket, TCPSocket?, TCPSocket, String) in
@@ -821,6 +828,7 @@ final class MirrorSession {
             start()
             return
         }
+        restorePhone()
         phase = .failed(message)
     }
 
