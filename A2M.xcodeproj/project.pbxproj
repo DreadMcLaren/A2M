@@ -13,6 +13,7 @@
 		16264BF29E8ECF539EA9C792 /* DevicePictures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E596610CC46E18B2C463C57 /* DevicePictures.swift */; };
 		18EED90CA7BD1702A8D05C2B /* MirrorVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD3C4A717C3684370B87C2D9 /* MirrorVideoView.swift */; };
 		1DF88CA30A4984D4B34B9225 /* ScrcpyProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 606F4990326F1ABE7227A16F /* ScrcpyProtocol.swift */; };
+		236A1B35CD01C88D61136CA9 /* DeviceSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 460DB7E82EA9CF36B73B40F1 /* DeviceSettings.swift */; };
 		236EDAEF69F528D142E9BE1D /* RotationLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AAC8F7129877175537862C3 /* RotationLock.swift */; };
 		252B6AD5156D71367D21BD64 /* FramePacer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D330BDD1B52693EFDDFD800 /* FramePacer.swift */; };
 		2825F08B8B1892A1F79DF9B1 /* AboutSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D41FBBAA37E40D4838A5F57B /* AboutSettingsView.swift */; };
@@ -50,6 +51,7 @@
 		2A0FAADBCA902539898490C0 /* PlatformToolsInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformToolsInstaller.swift; sourceTree = "<group>"; };
 		376A1F26A38D8B77CBB5B9A7 /* TouchHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchHelper.swift; sourceTree = "<group>"; };
 		3AD58E36AFF187F901BAC677 /* DeviceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceStore.swift; sourceTree = "<group>"; };
+		460DB7E82EA9CF36B73B40F1 /* DeviceSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceSettings.swift; sourceTree = "<group>"; };
 		606F4990326F1ABE7227A16F /* ScrcpyProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrcpyProtocol.swift; sourceTree = "<group>"; };
 		6F1E2990C3CC180427213A0B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		71E06A6968FFD2E65D8281CA /* USBPhoneDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = USBPhoneDetector.swift; sourceTree = "<group>"; };
@@ -104,6 +106,7 @@
 				0E05D66A12CA8D4697F4A3E3 /* ADB.swift */,
 				80D8CA199159B5D3769696E6 /* AudioPlayer.swift */,
 				9E596610CC46E18B2C463C57 /* DevicePictures.swift */,
+				460DB7E82EA9CF36B73B40F1 /* DeviceSettings.swift */,
 				3AD58E36AFF187F901BAC677 /* DeviceStore.swift */,
 				989951DFCEB8A581E9B3E62B /* Foldable.swift */,
 				9D330BDD1B52693EFDDFD800 /* FramePacer.swift */,
@@ -262,6 +265,7 @@
 				C419F443F029CDD113F3904F /* AudioPlayer.swift in Sources */,
 				E28782D394B8C6D9FD646C50 /* DeviceListView.swift in Sources */,
 				16264BF29E8ECF539EA9C792 /* DevicePictures.swift in Sources */,
+				236A1B35CD01C88D61136CA9 /* DeviceSettings.swift in Sources */,
 				2B198403D98C835A0AFD4698 /* DeviceStore.swift in Sources */,
 				D529D26F54849E00277380ED /* Foldable.swift in Sources */,
 				252B6AD5156D71367D21BD64 /* FramePacer.swift in Sources */,

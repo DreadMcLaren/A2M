@@ -1,0 +1,151 @@
+import Foundation
+
+/// Android settings A2M changes on the phone while mirroring — and always puts back.
+///
+/// The phone's own value is saved on the Mac before anything changes (persisted, so a crash, a dropped
+/// link or a phone restart can't lose it), and put back when mirroring ends — only if A2M's value is
+/// still in place, so a change made on the phone meanwhile is kept. A2M's own value is never mistaken for
+/// the phone's: if the phone already has it (left over from an earlier session), nothing is saved over
+/// the real original. If the Mac can't reach the phone when mirroring ends, the phone's safety net
+/// (TouchHelper cleanup) or the next connection puts it back.
+enum DeviceSetting: String, CaseIterable {
+    /// The screen-off timeout: long while mirroring, so the phone doesn't lock mid-session.
+    case screenOffTimeout
+    /// Android's "Show taps" (only when that option is on in A2M's settings).
+    case showTouches
+
+    var key: String {
+        switch self {
+        case .screenOffTimeout: return "screen_off_timeout"
+        case .showTouches: return "show_touches"
+        }
+    }
+
+    /// The value A2M sets while mirroring.
+    var mirroringValue: String {
+        switch self {
+        case .screenOffTimeout: return "86400000" // 24 hours
+        case .showTouches: return "1"
+        }
+    }
+
+    /// Only plain values are ever saved or sent to a shell: a number, or "null" (not set).
+    fileprivate func isValid(_ value: String) -> Bool {
+        if value == "null" { return true }
+        switch self {
+        case .screenOffTimeout: return value.range(of: #"^[0-9]{1,12}$"#, options: .regularExpression) != nil
+        case .showTouches: return value == "0" || value == "1"
+        }
+    }
+}
+
+enum DeviceSettings {
+    private static let savedKey = "A2M.SavedDeviceSettings" // [deviceID: [setting key: original value or "null"]]
+    private static let lock = NSLock()
+    /// Bumped by every apply/restore, so a slow restore check can't undo a newer session's work.
+    nonisolated(unsafe) private static var epochs: [String: Int] = [:]
+
+    private static func withSaved<T>(_ body: (inout [String: [String: String]]) -> T) -> T {
+        lock.lock(); defer { lock.unlock() }
+        var saved = UserDefaults.standard.dictionary(forKey: savedKey) as? [String: [String: String]] ?? [:]
+        let before = saved
+        let result = body(&saved)
+        if saved != before { UserDefaults.standard.set(saved, forKey: savedKey) }
+        return result
+    }
+
+    private static func bumpEpoch(_ deviceID: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        let next = (epochs[deviceID] ?? 0) + 1
+        epochs[deviceID] = next
+        return next
+    }
+
+    private static func currentEpoch(_ deviceID: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return epochs[deviceID] ?? 0
+    }
+
+    static func hasSaved(_ deviceID: String) -> Bool { withSaved { !($0[deviceID]?.isEmpty ?? true) } }
+
+    /// Sets A2M's mirroring value for each setting, saving the phone's own value first.
+    static func apply(_ settings: [DeviceSetting], serial: String, deviceID: String) async {
+        guard !settings.isEmpty else { return }
+        _ = bumpEpoch(deviceID) // a restore still being checked now leaves the saved values alone
+        let read = settings.map { "echo \"\($0.key)=$(settings get system \($0.key))\"" }.joined(separator: "; ")
+        guard let r = try? await ADB.run(["shell", read], serial: serial, timeout: 8), r.ok else { return }
+        var current: [String: String] = [:]
+        for line in r.stdout.split(separator: "\n") {
+            let parts = line.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "=", maxSplits: 1)
+            if parts.count == 2 { current[String(parts[0])] = String(parts[1]) }
+        }
+        var toSet: [DeviceSetting] = []
+        withSaved { saved in
+            var mine = saved[deviceID] ?? [:]
+            for setting in settings {
+                guard let now = current[setting.key], setting.isValid(now) else { continue } // unreadable: leave it alone
+                if now == setting.mirroringValue {
+                    // Already A2M's value: either saved earlier (keep that original), or left over with no
+                    // record — never save A2M's own value as the phone's.
+                    continue
+                }
+                // Not A2M's value, so it's the phone's own (even if an older record says otherwise, e.g. it
+                // was changed on the phone since): saved before changing anything.
+                mine[setting.key] = now
+                toSet.append(setting)
+            }
+            saved[deviceID] = mine.isEmpty ? nil : mine
+        }
+        guard !toSet.isEmpty else { return }
+        let put = toSet.map { "settings put system \($0.key) \($0.mirroringValue)" }.joined(separator: "; ")
+        _ = try? await ADB.run(["shell", put], serial: serial, timeout: 8)
+    }
+
+    /// The shell steps that put the phone's own values back (each only if A2M's value is still in place),
+    /// or nil when there's nothing to put back. Also handed to the phone as a safety net.
+    static func restoreScript(deviceID: String) -> String? {
+        guard let mine = withSaved({ $0[deviceID] }), !mine.isEmpty else { return nil }
+        let steps: [String] = DeviceSetting.allCases.compactMap { setting in
+            guard let original = mine[setting.key], setting.isValid(original) else { return nil }
+            let putBack = original == "null" ? "settings delete system \(setting.key)"
+                                             : "settings put system \(setting.key) \(original)"
+            return "[ \"$(settings get system \(setting.key))\" = \(setting.mirroringValue) ] && \(putBack)"
+        }
+        return steps.isEmpty ? nil : steps.joined(separator: "; ")
+    }
+
+    /// Puts the phone's own values back. Sent straight away (so it also works while quitting); the saved
+    /// values are only cleared once the phone confirms, so if it's unreachable now they're restored the
+    /// next time it connects.
+    static func restore(serial: String, deviceID: String) {
+        guard let mine = withSaved({ $0[deviceID] }), !mine.isEmpty else { return }
+        guard let script = restoreScript(deviceID: deviceID) else {
+            withSaved { $0[deviceID] = nil } // nothing valid to put back; don't keep it
+            return
+        }
+        let epoch = bumpEpoch(deviceID)
+        ADB.detached(["shell", script + "; true"], serial: serial)
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            let read = mine.keys.sorted().map { "settings get system \($0)" }.joined(separator: "; ")
+            guard let r = try? await ADB.run(["shell", read], serial: serial, timeout: 8), r.ok,
+                  currentEpoch(deviceID) == epoch else { return } // unreachable, or a new session began
+            // Done when none of the settings still has A2M's value (put back, or changed on the phone).
+            let values = r.stdout.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let stillOurs = zip(mine.keys.sorted(), values).contains { key, value in
+                DeviceSetting.allCases.first { $0.key == key }?.mirroringValue == value
+            }
+            if !stillOurs { withSaved { saved in if saved[deviceID] == mine { saved[deviceID] = nil } } }
+        }
+    }
+
+    /// The device's identity became known after mirroring started: keep its saved values with it.
+    static func moveSaved(from old: String, to new: String) {
+        guard old != new else { return }
+        withSaved { saved in
+            guard let value = saved[old] else { return }
+            saved[old] = nil
+            if saved[new] == nil { saved[new] = value }
+        }
+    }
+}

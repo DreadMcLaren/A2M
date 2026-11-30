@@ -320,6 +320,7 @@ final class MirrorManager {
         }
         Foldable.moveSavedFoldLock(from: c.session.deviceID, to: device.id)
         RotationLock.moveSaved(from: c.session.deviceID, to: device.id)
+        DeviceSettings.moveSaved(from: c.session.deviceID, to: device.id)
         c.session.deviceID = device.id
         return c
     }

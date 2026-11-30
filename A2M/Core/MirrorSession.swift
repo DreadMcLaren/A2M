@@ -186,6 +186,7 @@ final class MirrorSession {
         if foldInfo != nil, screenChoice != .automatic { Foldable.release(serial: serial, deviceID: deviceID) }
         Foldable.restoreFoldLock(serial: serial, deviceID: deviceID) // the phone's own lock-on-fold setting
         RotationLock.restore(serial: serial, deviceID: deviceID)     // …and its own auto-rotate
+        DeviceSettings.restore(serial: serial, deviceID: deviceID)   // …and its screen timeout and Show taps
         teardown()
         endActivity()
         phase = .stopped
@@ -270,6 +271,15 @@ final class MirrorSession {
             }
 
             let o = options
+            // Phone settings A2M changes while mirroring: saved first, always put back (see DeviceSettings).
+            // scrcpy can do this itself, but its clean-up is lost if the phone restarts or the link drops at
+            // the wrong moment, and a quick restart can make it save A2M's value as the phone's own.
+            let changes = (o.stayAwake ? [DeviceSetting.screenOffTimeout] : []) + (o.showTouches ? [.showTouches] : [])
+            await DeviceSettings.apply(changes, serial: serial, deviceID: deviceID)
+            guard gen == generation else {
+                if phase == .stopped { DeviceSettings.restore(serial: serial, deviceID: deviceID) }
+                return
+            }
             var args = [
                 "shell", "CLASSPATH=\(Scrcpy.deviceServerPath)", "app_process", "/",
                 "com.genymobile.scrcpy.Server", Scrcpy.serverVersion,
@@ -285,13 +295,6 @@ final class MirrorSession {
             if o.maxFps > 0 { args.append("max_fps=\(o.maxFps)") }
             if displayId != 0 { args.append("display_id=\(displayId)") }
             if o.audio { args.append("audio_codec=raw") } else { args.append("audio=false") }
-            if o.stayAwake {
-                // stay_awake only works while charging; the screen-off timeout covers Wi‑Fi/battery too.
-                // scrcpy's cleanup process restores the phone's own timeout when mirroring ends, even after a crash.
-                args.append("stay_awake=true")
-                args.append("screen_off_timeout=86400000")
-            }
-            if o.showTouches { args.append("show_touches=true") }
             if o.powerOffOnClose { args.append("power_off_on_close=true") }
 
             logLock.withLock { serverLog = [] }
@@ -368,6 +371,7 @@ final class MirrorSession {
             ("fold", Foldable.foldLockCleanupScript(deviceID: deviceID)),
             ("rotation", RotationLock.cleanupScript(deviceID: deviceID)),
             ("screen", Foldable.forcedScreenCleanupScript(deviceID: deviceID)),
+            ("settings", DeviceSettings.restoreScript(deviceID: deviceID)),
         ]
         for (key, script) in wanted where sentCleanup[key] != script {
             helper.setCleanup(key, script: script)

@@ -302,6 +302,10 @@ final class DeviceStore {
             if RotationLock.hasSaved(device.id) && !MirrorManager.shared.isMirroring(device) {
                 RotationLock.restore(serial: device.serial, deviceID: device.id)
             }
+            // …and its own screen timeout and Show taps.
+            if DeviceSettings.hasSaved(device.id) && !MirrorManager.shared.isMirroring(device) {
+                DeviceSettings.restore(serial: device.serial, deviceID: device.id)
+            }
         }
         readyIDs = ready
         for device in merged where device.state == .device { SavedDevices.shared.record(device) }
