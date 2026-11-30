@@ -56,7 +56,8 @@ struct MirrorOptions {
             maxSize: d.integer(forKey: Pref.maxSize),
             bitRateMbps: max(1, d.integer(forKey: Pref.bitRate)),
             maxFps: d.integer(forKey: Pref.maxFps) <= 0 ? 0 : max(15, d.integer(forKey: Pref.maxFps)),
-            codec: d.string(forKey: Pref.codec) ?? "h264",
+            // Goes into the command that starts the mirroring server on the phone: only known values.
+            codec: ["h264", "h265", "av1"].contains(d.string(forKey: Pref.codec) ?? "") ? d.string(forKey: Pref.codec)! : "h264",
             audio: d.bool(forKey: Pref.audio),
             stayAwake: d.bool(forKey: Pref.stayAwake),
             screenOff: d.bool(forKey: Pref.screenOff),

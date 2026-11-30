@@ -357,11 +357,14 @@ struct UnlockPanel: View {
                     .font(.headline)
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
-                Text("Enter its PIN or password to unlock it from your Mac.")
+                Text(session.isUnencryptedLink
+                     ? "This Wi‑Fi connection isn't encrypted, so A2M won't send your PIN or password over it. Unlock the phone by hand, or connect with a USB cable."
+                     : "Enter its PIN or password to unlock it from your Mac.")
                     .font(.callout)
                     .foregroundStyle(.white.opacity(0.7))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                if !session.isUnencryptedLink {
                 HStack(spacing: 8) {
                     SecureField("PIN or password", text: $secret)
                         .textFieldStyle(.roundedBorder)
@@ -390,6 +393,7 @@ struct UnlockPanel: View {
                 Text("Sent straight to your phone — never stored.")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.45))
+                }
                 Button("Unlock on the phone instead") { session.unlockOnPhone() }
                     .buttonStyle(.link)
                     .font(.caption)
@@ -405,7 +409,7 @@ struct UnlockPanel: View {
             .environment(\.colorScheme, .dark)
             .padding(16)
         }
-        .onAppear { focused = true }
+        .onAppear { focused = !session.isUnencryptedLink }
         .onChange(of: session.unlockState) { _, state in
             if case .failed = state { secret = ""; focused = true }
         }

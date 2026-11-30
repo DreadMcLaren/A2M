@@ -32,12 +32,23 @@ xcodebuild -project A2M.xcodeproj -scheme A2M -configuration Release \
     -destination 'generic/platform=macOS' -derivedDataPath "$WORK/build" -quiet build \
     OTHER_SWIFT_FLAGS="\$(inherited) -file-prefix-map $SRC=/A2M -file-prefix-map $WORK=/build" \
     DEPLOYMENT_POSTPROCESSING=YES STRIP_INSTALLED_PRODUCT=YES STRIP_STYLE=non-global \
-    DEBUG_INFORMATION_FORMAT=dwarf \
+    DEBUG_INFORMATION_FORMAT=dwarf CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
     2> >(grep -v -e IDERunDestination -e IDESchemeActionsInvocationRecord >&2) # Xcode's harmless log noise
 APP="$WORK/build/Build/Products/Release/A2M.app"
 
 # 3. Check what we're shipping: signed, both architectures, and nothing of this Mac's in it.
 codesign --verify --deep --strict "$APP"
+# A released app must not let other programs attach to it (debuggers can read its memory).
+ENTITLEMENTS=$(codesign -d --entitlements - "$APP" 2>/dev/null || true)
+SIGNATURE=$(codesign -dv "$APP" 2>&1 || true)
+if [[ $ENTITLEMENTS == *get-task-allow* ]]; then
+    echo "error: the app allows debuggers to attach (get-task-allow); not packaging" >&2
+    exit 1
+fi
+if [[ $SIGNATURE != *runtime* ]]; then
+    echo "error: Hardened Runtime is off; not packaging" >&2
+    exit 1
+fi
 VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Contents/Info.plist")
 echo "Built A2M $VERSION ($(lipo -archs "$APP/Contents/MacOS/A2M"))"
 LEAKS=$(find "$APP" -type f -print0 | xargs -0 grep -a -l -i -e "$HOME" -e "$(id -un)" 2>/dev/null || true)

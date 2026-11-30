@@ -27,6 +27,9 @@ final class MirrorSession {
     var deviceID: String
     var title: String
     var isWireless: Bool { AndroidDevice.Kind.of(serial) == .wifi }
+    /// Connected over adb's classic Wi‑Fi port (older phones), which isn't encrypted: anything typed is
+    /// readable on the network, so A2M won't send a PIN or password over it.
+    var isUnencryptedLink: Bool { AndroidDevice.Link(serial: serial, state: .device).isClassicTCP }
     private(set) var phase: Phase = .connecting("Starting…")
     private(set) var videoSize: CGSize = .zero
     private(set) var hasAudio = false
@@ -380,6 +383,13 @@ final class MirrorSession {
             || (m.contains("device") && m.contains("not found")) || m.contains("no devices/emulators found")
     }
 
+    // The most the phone's side may make A2M read in one message (each a 32-bit length on the wire).
+    // Real ones are far smaller; a broken or tampered server can't make the Mac set aside gigabytes.
+    private static let maxVideoPacket = 32 << 20  // a large 4K key frame is a few MB
+    private static let maxAudioPacket = 1 << 20   // raw audio packets are a few KB
+    private static let maxClipboard = 1 << 20     // scrcpy caps clipboard text at 256 KB
+    private static let unexpectedData = ADBError.failed("The device sent data A2M didn't expect, so it disconnected.")
+
     private func spawnThread(_ name: String, _ body: @escaping () -> Void) {
         let t = Thread(block: body)
         t.name = name
@@ -458,6 +468,7 @@ final class MirrorSession {
                     continue
                 }
                 let length = Int(header.be32(8))
+                guard length <= Self.maxVideoPacket else { throw Self.unexpectedData }
                 let payload = try socket.readExactly(length)
                 packetLock.withLock { lastPacketAt = Date() }
                 let sample = assembler.handle(
@@ -499,7 +510,9 @@ final class MirrorSession {
                 let header = try socket.readExactly(12)
                 let flags = header.be64(0)
                 if flags & Scrcpy.flagSession != 0 { continue }
-                let payload = try socket.readExactly(Int(header.be32(8)))
+                let length = Int(header.be32(8))
+                guard length <= Self.maxAudioPacket else { return } // audio is optional: just stop it
+                let payload = try socket.readExactly(length)
                 if flags & Scrcpy.flagConfig == 0 { player.enqueue(payload) }
             }
         } catch {
@@ -514,6 +527,7 @@ final class MirrorSession {
                 switch type {
                 case 0: // clipboard
                     let len = Int(try socket.readExactly(4).be32(0))
+                    guard len <= Self.maxClipboard else { return } // larger than scrcpy ever sends
                     let text = String(decoding: try socket.readExactly(len), as: UTF8.self)
                     DispatchQueue.main.async { [weak self] in
                         guard let self, gen == self.generation else { return }
@@ -660,7 +674,7 @@ final class MirrorSession {
     /// over the existing connection and is never stored or put on any clipboard.
     @MainActor
     func unlock(with secret: String) async {
-        guard phase == .running, !secret.isEmpty, unlockState != .working else { return }
+        guard phase == .running, !secret.isEmpty, unlockState != .working, !isUnencryptedLink else { return }
         let gen = generation
         unlockState = .working
         // 1. Wake the phone and open the PIN pad with a swipe up from the bottom.
