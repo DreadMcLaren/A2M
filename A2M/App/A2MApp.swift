@@ -119,7 +119,6 @@ struct DeviceCommands: Commands {
                 Divider()
                 Button(s?.screenOff == true ? "Turn Device Screen On" : "Turn Device Screen Off") { s?.toggleScreen() }
                     .keyboardShortcut("o")
-                    .disabled(s?.isDesktop == true)
                 Button("Power Button") { s?.powerButton() }.keyboardShortcut("l")
             }
             .disabled(!live)

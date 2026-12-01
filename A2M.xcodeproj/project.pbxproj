@@ -22,12 +22,16 @@
 		4B5FDDCE98F10AA9FB9C1518 /* Preferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 137D2A165FFBC51C66435724 /* Preferences.swift */; };
 		62C331EC9553DD9AF59C6313 /* MirrorChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A83585A794A3E14B200B065E /* MirrorChrome.swift */; };
 		6D88632A43BC4EC64176FE8A /* WirelessManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 154366C52AAD3504B4AFAA55 /* WirelessManager.swift */; };
+		7B602304999178A42AEF51C9 /* PlaybackLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B13D2A8183758A817F181CB /* PlaybackLog.swift */; };
 		839058526CAD8134C1F3047E /* Socket.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9D12C817C0893EC633B2766 /* Socket.swift */; };
+		92F2F3A1F499B0D2403AAAC6 /* Bonjour.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F8FA16FB52611F6C86D0609 /* Bonjour.swift */; };
 		9D9B9B1D907A3945485940BC /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6F1E2990C3CC180427213A0B /* Assets.xcassets */; };
+		9FD4662E694926D2D0E3DBCA /* PortFinder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C63174E6F8C992A3ABCEA5 /* PortFinder.swift */; };
 		A4DEB65D9642CEB73041301D /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B8DC0EA66EFC984C02684B9 /* SettingsView.swift */; };
 		A8F286AC23D5E2190BF186A1 /* VideoAssembler.swift in Sources */ = {isa = PBXBuildFile; fileRef = D432F8F5CB1212BDDDA794A1 /* VideoAssembler.swift */; };
 		ABFA65E7C1A83744008A7DF7 /* MirrorSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA57C4CDC0A8E7EE470E8C8B /* MirrorSession.swift */; };
 		B08CBFB70974EFD30982BBF7 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABB3DAF162E491FAA9376AF8 /* OnboardingView.swift */; };
+		B101BAA81920ACE6C7216EF3 /* LocalNetwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF239F2B80ACBEDCAB85E3C6 /* LocalNetwork.swift */; };
 		C419F443F029CDD113F3904F /* AudioPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80D8CA199159B5D3769696E6 /* AudioPlayer.swift */; };
 		CF0A62377703A4E03B1427DA /* a2m-input.jar in Resources */ = {isa = PBXBuildFile; fileRef = D0EF7B48373CBD3176222E32 /* a2m-input.jar */; };
 		CF3AF09D96856360C1932BBF /* USBPhoneDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71E06A6968FFD2E65D8281CA /* USBPhoneDetector.swift */; };
@@ -36,6 +40,7 @@
 		D529D26F54849E00277380ED /* Foldable.swift in Sources */ = {isa = PBXBuildFile; fileRef = 989951DFCEB8A581E9B3E62B /* Foldable.swift */; };
 		D62266284922E127C1BD6189 /* ThirdPartyNotices.txt in Resources */ = {isa = PBXBuildFile; fileRef = D23A9D9BBA87359E6DC3D2F7 /* ThirdPartyNotices.txt */; };
 		E28782D394B8C6D9FD646C50 /* DeviceListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A32C17FBA62E3FD557725FA8 /* DeviceListView.swift */; };
+		E35CA6E69FD501EA32A71B24 /* AVSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46FCF618957E77B3FDCF4541 /* AVSync.swift */; };
 		E936A3D9F1D86FFB57780522 /* WirelessPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93EEFBBF83C944403A3B39CD /* WirelessPairing.swift */; };
 		ED1E55068EE1C54E9432957D /* DesktopMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 210F67ECB39CC9FD577AF95C /* DesktopMode.swift */; };
 		EE13F34C5465FCE7470BCABB /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A441CAD297DDDA7104DFB6D9 /* PairingView.swift */; };
@@ -46,6 +51,7 @@
 /* Begin PBXFileReference section */
 		0CC9A65DB7A94CAB7DACFBF5 /* MirrorWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorWindowController.swift; sourceTree = "<group>"; };
 		0E05D66A12CA8D4697F4A3E3 /* ADB.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ADB.swift; sourceTree = "<group>"; };
+		0F8FA16FB52611F6C86D0609 /* Bonjour.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bonjour.swift; sourceTree = "<group>"; };
 		137D2A165FFBC51C66435724 /* Preferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Preferences.swift; sourceTree = "<group>"; };
 		154366C52AAD3504B4AFAA55 /* WirelessManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WirelessManager.swift; sourceTree = "<group>"; };
 		174391B76638103472D79697 /* Cookie-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Cookie-Regular.ttf"; sourceTree = "<group>"; };
@@ -54,6 +60,8 @@
 		376A1F26A38D8B77CBB5B9A7 /* TouchHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchHelper.swift; sourceTree = "<group>"; };
 		3AD58E36AFF187F901BAC677 /* DeviceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceStore.swift; sourceTree = "<group>"; };
 		460DB7E82EA9CF36B73B40F1 /* DeviceSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceSettings.swift; sourceTree = "<group>"; };
+		46FCF618957E77B3FDCF4541 /* AVSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AVSync.swift; sourceTree = "<group>"; };
+		4B13D2A8183758A817F181CB /* PlaybackLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackLog.swift; sourceTree = "<group>"; };
 		606F4990326F1ABE7227A16F /* ScrcpyProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrcpyProtocol.swift; sourceTree = "<group>"; };
 		6F1E2990C3CC180427213A0B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		71E06A6968FFD2E65D8281CA /* USBPhoneDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = USBPhoneDetector.swift; sourceTree = "<group>"; };
@@ -71,6 +79,7 @@
 		A441CAD297DDDA7104DFB6D9 /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
 		A83585A794A3E14B200B065E /* MirrorChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorChrome.swift; sourceTree = "<group>"; };
 		ABB3DAF162E491FAA9376AF8 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
+		B1C63174E6F8C992A3ABCEA5 /* PortFinder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortFinder.swift; sourceTree = "<group>"; };
 		BA57C4CDC0A8E7EE470E8C8B /* MirrorSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorSession.swift; sourceTree = "<group>"; };
 		C7283B463FF713388A05B129 /* A2MApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = A2MApp.swift; sourceTree = "<group>"; };
 		CD3C4A717C3684370B87C2D9 /* MirrorVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorVideoView.swift; sourceTree = "<group>"; };
@@ -79,6 +88,7 @@
 		D41FBBAA37E40D4838A5F57B /* AboutSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AboutSettingsView.swift; sourceTree = "<group>"; };
 		D432F8F5CB1212BDDDA794A1 /* VideoAssembler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoAssembler.swift; sourceTree = "<group>"; };
 		D9D12C817C0893EC633B2766 /* Socket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Socket.swift; sourceTree = "<group>"; };
+		EF239F2B80ACBEDCAB85E3C6 /* LocalNetwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalNetwork.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -107,14 +117,19 @@
 			children = (
 				0E05D66A12CA8D4697F4A3E3 /* ADB.swift */,
 				80D8CA199159B5D3769696E6 /* AudioPlayer.swift */,
+				46FCF618957E77B3FDCF4541 /* AVSync.swift */,
+				0F8FA16FB52611F6C86D0609 /* Bonjour.swift */,
 				210F67ECB39CC9FD577AF95C /* DesktopMode.swift */,
 				9E596610CC46E18B2C463C57 /* DevicePictures.swift */,
 				460DB7E82EA9CF36B73B40F1 /* DeviceSettings.swift */,
 				3AD58E36AFF187F901BAC677 /* DeviceStore.swift */,
 				989951DFCEB8A581E9B3E62B /* Foldable.swift */,
 				9D330BDD1B52693EFDDFD800 /* FramePacer.swift */,
+				EF239F2B80ACBEDCAB85E3C6 /* LocalNetwork.swift */,
 				BA57C4CDC0A8E7EE470E8C8B /* MirrorSession.swift */,
 				2A0FAADBCA902539898490C0 /* PlatformToolsInstaller.swift */,
+				4B13D2A8183758A817F181CB /* PlaybackLog.swift */,
+				B1C63174E6F8C992A3ABCEA5 /* PortFinder.swift */,
 				137D2A165FFBC51C66435724 /* Preferences.swift */,
 				7AAC8F7129877175537862C3 /* RotationLock.swift */,
 				9FD1B9015E7F1E8D74B388A0 /* SavedDevices.swift */,
@@ -264,8 +279,10 @@
 			files = (
 				F6B6D39ECDF509A9B7885519 /* A2MApp.swift in Sources */,
 				11DF35AD3EFA38D2C543DB4C /* ADB.swift in Sources */,
+				E35CA6E69FD501EA32A71B24 /* AVSync.swift in Sources */,
 				2825F08B8B1892A1F79DF9B1 /* AboutSettingsView.swift in Sources */,
 				C419F443F029CDD113F3904F /* AudioPlayer.swift in Sources */,
+				92F2F3A1F499B0D2403AAAC6 /* Bonjour.swift in Sources */,
 				ED1E55068EE1C54E9432957D /* DesktopMode.swift in Sources */,
 				E28782D394B8C6D9FD646C50 /* DeviceListView.swift in Sources */,
 				16264BF29E8ECF539EA9C792 /* DevicePictures.swift in Sources */,
@@ -273,6 +290,7 @@
 				2B198403D98C835A0AFD4698 /* DeviceStore.swift in Sources */,
 				D529D26F54849E00277380ED /* Foldable.swift in Sources */,
 				252B6AD5156D71367D21BD64 /* FramePacer.swift in Sources */,
+				B101BAA81920ACE6C7216EF3 /* LocalNetwork.swift in Sources */,
 				62C331EC9553DD9AF59C6313 /* MirrorChrome.swift in Sources */,
 				ABFA65E7C1A83744008A7DF7 /* MirrorSession.swift in Sources */,
 				18EED90CA7BD1702A8D05C2B /* MirrorVideoView.swift in Sources */,
@@ -280,6 +298,8 @@
 				B08CBFB70974EFD30982BBF7 /* OnboardingView.swift in Sources */,
 				EE13F34C5465FCE7470BCABB /* PairingView.swift in Sources */,
 				F4E4C2800F215815E7E2C353 /* PlatformToolsInstaller.swift in Sources */,
+				7B602304999178A42AEF51C9 /* PlaybackLog.swift in Sources */,
+				9FD4662E694926D2D0E3DBCA /* PortFinder.swift in Sources */,
 				4B5FDDCE98F10AA9FB9C1518 /* Preferences.swift in Sources */,
 				236EDAEF69F528D142E9BE1D /* RotationLock.swift in Sources */,
 				0A448D01D9989BA9DA854B6A /* SavedDevices.swift in Sources */,
@@ -424,7 +444,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -438,7 +458,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 2.0;
 				ONLY_ACTIVE_ARCH = NO;
 				PRODUCT_BUNDLE_IDENTIFIER = com.a2m.mirror;
 				PRODUCT_NAME = A2M;
@@ -453,7 +473,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -467,7 +487,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.a2m.mirror;
 				PRODUCT_NAME = A2M;
 				SDKROOT = macosx;

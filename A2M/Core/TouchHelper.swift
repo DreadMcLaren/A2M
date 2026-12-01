@@ -105,6 +105,15 @@ final class TouchHelper: @unchecked Sendable {
         write("t \(Self.micros(time)) \(action.rawValue) \(pointer) \(x) \(y) \(width) \(height) \(cap) \(display)\n")
     }
 
+    /// Mouse-wheel scrolling at x/y (amounts in wheel notches, may be fractional), paced like touches.
+    /// `spread`: seconds to spread it over in small steps, so a clicky wheel's notch glides (0 = at once).
+    func wheel(x: Int32, y: Int32, width: UInt16, height: UInt16, h: Float, v: Float,
+               time: TimeInterval, pacing: Double, display: Int, spread: Double) {
+        let cap = Int64(max(0, pacing) * 1_000_000)
+        let spreadMs = Int(max(0, min(0.5, spread)) * 1000)
+        write("w \(Self.micros(time)) \(x) \(y) \(width) \(height) \(String(format: "%.4f", h)) \(String(format: "%.4f", v)) \(cap) \(display) \(spreadMs)\n")
+    }
+
     /// Lifts every finger now, dropping anything still waiting to be replayed (something else took over).
     func interrupt() { write("c\n") }
 

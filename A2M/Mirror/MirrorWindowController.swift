@@ -63,6 +63,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
 
     init(device: AndroidDevice, serial: String? = nil, desktop: DesktopKind? = nil) {
         session = MirrorSession(serial: serial ?? device.serial, deviceID: device.id, title: device.displayName, desktop: desktop)
+        session.isTablet = device.isTablet
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 780),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
@@ -282,6 +283,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         videoView.releaseAllInput()
         videoView.stopRefreshUpdates()
         saveFrame()
+        MirrorManager.shared.willClose(self) // a desktop handing back to the phone window opens it first
         session.stop()
         MirrorManager.shared.closed(self)
     }
@@ -326,6 +328,11 @@ final class MirrorManager {
 
     private static func desktopKey(_ deviceID: String) -> String { deviceID + "#desktop" }
 
+    /// Phones whose window A2M closed to make way for their desktop: it comes back when the desktop closes.
+    private var phoneClosedForDesktop: Set<String> = []
+    /// Set while the app quits, so closing windows doesn't open others.
+    private var terminating = false
+
     /// The phone window for a device, matched by identity or by any of its adb links.
     func controller(for device: AndroidDevice) -> MirrorWindowController? {
         if let c = controllers[device.id] { return c }
@@ -355,15 +362,22 @@ final class MirrorManager {
     /// A phone or desktop window is open for the device.
     func isMirroring(_ device: AndroidDevice) -> Bool { controller(for: device) != nil || desktopController(for: device) != nil }
 
+    /// Any window connecting or mirroring right now (restarting adb would cut it off).
+    var hasLiveSession: Bool { controllers.values.contains { $0.session.phase.isLive } }
+
     /// Other live sessions of the same phone (its phone or desktop window), which share its settings and audio.
     func otherSessions(of deviceID: String, besides session: MirrorSession) -> [MirrorSession] {
         controllers.values.map(\.session).filter { other in
-            guard other !== session, other.deviceID == deviceID else { return false }
-            switch other.phase {
-            case .connecting, .running: return true
-            case .failed, .stopped: return false
-            }
+            other !== session && other.deviceID == deviceID && other.phase.isLive
         }
+    }
+
+    /// The link a desktop window uses: the phone window's, if it's mirroring (so both stay on one link and
+    /// can't be split by only one of them dropping), else the device's preferred one.
+    private func linkForDesktop(_ device: AndroidDevice) -> String {
+        if let phone = controller(for: device)?.session, phone.phase.isLive,
+           device.readyLinks.contains(where: { $0.serial == phone.serial }) { return phone.serial }
+        return device.serial
     }
 
     /// Opens (or brings forward) the device's desktop window: Samsung DeX, or the experimental Desktop Mode
@@ -374,24 +388,31 @@ final class MirrorManager {
         if let existing = desktopController(for: device) {
             existing.window?.makeKeyAndOrderFront(nil)
             switch existing.session.phase {
-            case .failed, .stopped: existing.session.serial = device.serial; existing.session.start()
+            case .failed, .stopped: existing.session.serial = linkForDesktop(device); existing.session.start()
             default: break
             }
             return
         }
-        if kind == .experimental, !DesktopMode.askConsent(deviceID: device.id, deviceName: device.displayName) { return }
+        if kind == .experimental, !DesktopMode.askConsent(for: device) { return }
         SavedDevices.shared.unforget(device.id)
-        let controller = MirrorWindowController(device: device, desktop: kind)
+        let controller = MirrorWindowController(device: device, serial: linkForDesktop(device), desktop: kind)
         controllers[Self.desktopKey(device.id)] = controller
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         controller.session.start()
+        // The desktop takes the phone window's place unless the user keeps both (Settings › General).
+        // Closed after the desktop has started, so the phone settings both use stay in place throughout.
+        if !UserDefaults.standard.bool(forKey: Pref.keepPhoneWithDesktop), let phone = self.controller(for: device) {
+            phoneClosedForDesktop.insert(device.id)
+            phone.window?.close()
+        }
     }
 
     /// Opens (or brings forward) the mirror window. `serial` forces a specific link (USB or Wi‑Fi).
     @MainActor
     func open(_ device: AndroidDevice, serial: String? = nil) {
         SavedDevices.shared.unforget(device.id)
+        phoneClosedForDesktop.remove(device.id) // opened now: closing the desktop needn't bring it back
         if let existing = controller(for: device) {
             existing.window?.makeKeyAndOrderFront(nil)
             let wanted = serial ?? device.serial
@@ -420,6 +441,7 @@ final class MirrorManager {
         for device in devices {
             for controller in [controller(for: device), desktopController(for: device)].compactMap({ $0 }) {
                 let session = controller.session
+                if session.isTablet != device.isTablet { session.isTablet = device.isTablet } // learned after it opened
                 guard case .failed = session.phase, session.lostConnection, !device.readyLinks.isEmpty,
                       Date() >= session.nextAutoRetry else { continue }
                 // Prefer a different link than the one that just failed, if there is one.
@@ -440,12 +462,44 @@ final class MirrorManager {
         }
     }
 
+    /// A window is about to close (before its session stops). A desktop that took the phone window's place
+    /// brings the phone window back first, so the phone is never left without a window in between — its
+    /// settings would be put back (its own short screen timeout can then lock it at once).
+    @MainActor
+    func willClose(_ controller: MirrorWindowController) {
+        let deviceID = controller.session.deviceID
+        // Only a desktop closing hands back (the phone window closing to make way for it must keep the mark).
+        guard controller.session.isDesktop, phoneClosedForDesktop.remove(deviceID) != nil, !terminating,
+              let device = DeviceStore.shared.device(withID: deviceID), device.state == .device else { return }
+        open(device)
+    }
+
     func closed(_ controller: MirrorWindowController) {
         controllers = controllers.filter { $0.value !== controller }
         if keyController === controller { keyController = nil }
+        // "Lock device when closing the window": only when the last window of the phone closes. Switching
+        // between the phone window and its desktop is a hand-off, not leaving the phone.
+        let session = controller.session
+        if !terminating, UserDefaults.standard.bool(forKey: Pref.powerOffOnClose),
+           !controllers.values.contains(where: { $0.session.deviceID == session.deviceID && $0.session.phase.isLive }) {
+            Self.lockPhone(serial: session.serial)
+        }
+    }
+
+    /// Locks the phone (see MirrorSession.lockScript).
+    private static func lockPhone(serial: String) {
+        ADB.detached(["shell", MirrorSession.lockScript], serial: serial)
     }
 
     func stopAll() {
+        terminating = true
+        if UserDefaults.standard.bool(forKey: Pref.powerOffOnClose) {
+            // Quitting closes every window: lock each phone once.
+            var locked: Set<String> = []
+            for c in controllers.values where c.session.phase.isLive && locked.insert(c.session.deviceID).inserted {
+                Self.lockPhone(serial: c.session.serial)
+            }
+        }
         for c in controllers.values {
             c.videoView.releaseAllInput()
             c.saveFrame()

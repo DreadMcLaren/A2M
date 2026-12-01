@@ -15,6 +15,7 @@ struct SettingsView: View {
     @AppStorage(Pref.connection) private var connection = ConnectionPreference.wireless.rawValue
     @AppStorage(Pref.wirelessBitRate) private var wirelessBitRate = 8
     @AppStorage(Pref.smoothPlayback) private var smoothPlayback = true
+    @AppStorage(Pref.keepPhoneWithDesktop) private var keepPhoneWithDesktop = false
     @State private var confirmForget = false
 
     var body: some View {
@@ -62,11 +63,15 @@ struct SettingsView: View {
             Section("Window") {
                 Toggle("Keep mirror windows on top", isOn: $alwaysOnTop)
                     .onChange(of: alwaysOnTop) { _, on in MirrorManager.shared.setAllPinned(on) }
+                Toggle(isOn: $keepPhoneWithDesktop) {
+                    Text("Keep the phone window open with Samsung DeX or Desktop Mode")
+                    Text("Off: the desktop takes the phone window's place, and the phone window comes back when you close the desktop.")
+                }
             }
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
-        .frame(height: 360)
+        .frame(height: 420)
     }
 
     var videoAudio: some View {
@@ -124,7 +129,10 @@ struct SettingsView: View {
                 Toggle("Turn device screen off while mirroring", isOn: $screenOff)
                 Toggle("Keep device awake while mirroring", isOn: $stayAwake)
                 Toggle("Show taps on device screen", isOn: $showTouches)
-                Toggle("Lock device when closing the window", isOn: $powerOffOnClose)
+                Toggle(isOn: $powerOffOnClose) {
+                    Text("Lock device when closing the window")
+                    Text("When its last window closes, or the connection is lost. Switching to Samsung DeX or Desktop Mode doesn't lock it.")
+                }
             } header: {
                 Text("While mirroring")
             } footer: {
@@ -133,7 +141,7 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
-        .frame(height: 300)
+        .frame(height: 345)
     }
 
     var shortcuts: some View {

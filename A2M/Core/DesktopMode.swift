@@ -3,7 +3,7 @@ import AppKit
 /// The desktop A2M can open on a phone, in a window of its own beside the phone's own mirror.
 ///
 /// A2M asks the mirroring server to create a virtual screen on the phone and mirrors that. Samsung
-/// phones with One UI 8 or later open the full DeX desktop on any new screen. Other phones (Android 10+)
+/// phones and tablets with One UI 8 or later open the full DeX desktop on any new screen. Other devices (Android 10+)
 /// get a second screen; with Android's developer setting for desktop mode on external screens (which A2M
 /// switches on only with the user's OK, and puts back afterwards) recent versions show a desktop there too.
 enum DesktopKind: Equatable {
@@ -51,24 +51,34 @@ enum DesktopMode {
 
     static func hasConsent(_ deviceID: String) -> Bool { UserDefaults.standard.bool(forKey: consentKey(deviceID)) }
 
-    /// Asks once per phone before A2M switches on the developer setting the experimental desktop needs.
+    /// Asks once per device before A2M switches on the developer setting the experimental desktop needs.
     @MainActor
-    static func askConsent(deviceID: String, deviceName: String) -> Bool {
-        if hasConsent(deviceID) { return true }
+    static func askConsent(for device: AndroidDevice) -> Bool {
+        if hasConsent(device.id) { return true }
+        let name = device.displayName, noun = device.noun
         let alert = NSAlert()
-        alert.messageText = "Open Desktop Mode on \(deviceName)?"
-        alert.informativeText = """
-            Desktop Mode opens a second screen of \(deviceName) in its own window, so you can run apps side by side.
+        alert.messageText = "Open Desktop Mode on \(name)?"
+        var text = """
+            Desktop Mode opens a second screen of \(name) in its own window, so you can run apps side by side.
 
-            To show Android's desktop there, A2M turns on the phone's developer setting "desktop mode on external \
+            To show Android's desktop there, A2M turns on the \(noun)'s developer setting "desktop mode on external \
             displays" while the window is open, and puts it back when you close it. Whether a full desktop appears \
-            depends on the phone and its Android version — this is experimental. On phones without it you get a \
-            plain second screen.
+            depends on the \(noun) and its Android version — this is experimental. Without it you get a plain \
+            second screen.
             """
+        if device.hasOlderOneUI {
+            // Samsung DeX opens in a window of its own from One UI 8; until then it runs on the device's own screen.
+            let version = device.oneUIName.map { "; this \(noun) has \($0)" } ?? ""
+            text += "\n\nSamsung DeX opens in its own window on One UI 8 or later\(version). "
+                + (device.isTablet
+                    ? "Until then, turn DeX on from the tablet's quick panel: it shows in the tablet's own window in A2M."
+                    : "Until then, DeX needs a monitor connected to the phone.")
+        }
+        alert.informativeText = text
         alert.addButton(withTitle: "Open Desktop Mode")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return false }
-        UserDefaults.standard.set(true, forKey: consentKey(deviceID))
+        UserDefaults.standard.set(true, forKey: consentKey(device.id))
         return true
     }
 }

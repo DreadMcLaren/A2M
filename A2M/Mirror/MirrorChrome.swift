@@ -39,8 +39,8 @@ struct MirrorTitleBar: View {
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
-                .help("The phone is locked — click to unlock it from your Mac")
-                .accessibilityLabel("Unlock the phone from your Mac")
+                .help("The \(session.noun) is locked — click to unlock it from your Mac")
+                .accessibilityLabel("Unlock the \(session.noun) from your Mac")
                 .padding(.trailing, 4)
             }
             if !session.isDesktop && session.foldInfo != nil {
@@ -133,7 +133,7 @@ struct MirrorTitleBar: View {
             }
             Section {
                 if let device {
-                    Button("Show Phone Window", systemImage: "smartphone") { MirrorManager.shared.open(device) }
+                    Button("Show \(session.isTablet ? "Tablet" : "Phone") Window", systemImage: session.nounSymbol) { MirrorManager.shared.open(device) }
                 }
                 Toggle(isOn: Binding(get: { controller?.isPinned ?? false }, set: { controller?.isPinned = $0 })) {
                     Label("Keep on Top", systemImage: "pin")
@@ -348,7 +348,7 @@ struct MirrorOverlay: View {
             if session.phase == .running && session.deviceAsleep && !session.deviceLocked && session.toast == nil {
                 VStack {
                     Spacer()
-                    Label("Phone is asleep — click or press a key to wake it", systemImage: "moon.zzz.fill")
+                    Label("\(session.isTablet ? "Tablet" : "Phone") is asleep — click or press a key to wake it", systemImage: "moon.zzz.fill")
                         .font(.callout.weight(.medium))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -409,14 +409,14 @@ struct DesktopLockedPanel: View {
                 Text("\(session.title) is locked")
                     .font(.headline)
                     .foregroundStyle(.white)
-                Text("Unlock it to use \(session.desktop?.title ?? "the desktop"). You can unlock it from the phone window, or on the phone itself.")
+                Text("Unlock it to use \(session.desktop?.title ?? "the desktop"). You can unlock it from the \(session.noun) window, or on the \(session.noun) itself.")
                     .font(.callout)
                     .foregroundStyle(.white.opacity(0.7))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 if let device = DeviceStore.shared.device(withID: session.deviceID) {
                     Button { MirrorManager.shared.open(device) } label: {
-                        Label("Unlock in Phone Window", systemImage: "smartphone").padding(.horizontal, 4)
+                        Label("Unlock in \(session.isTablet ? "Tablet" : "Phone") Window", systemImage: session.nounSymbol).padding(.horizontal, 4)
                     }
                     .buttonStyle(.glassProminent)
                     .tint(Color(red: 0.1, green: 0.72, blue: 0.5))
@@ -451,7 +451,7 @@ struct UnlockPanel: View {
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                 Text(session.isUnencryptedLink
-                     ? "This Wi‑Fi connection isn't encrypted, so A2M won't send your PIN or password over it. Unlock the phone by hand, or connect with a USB cable."
+                     ? "This Wi‑Fi connection isn't encrypted, so A2M won't send your PIN or password over it. Unlock the \(session.noun) by hand, or connect with a USB cable."
                      : "Enter its PIN or password to unlock it from your Mac.")
                     .font(.callout)
                     .foregroundStyle(.white.opacity(0.7))
@@ -483,15 +483,15 @@ struct UnlockPanel: View {
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Sent straight to your phone — never stored.")
+                Text("Sent straight to your \(session.noun) — never stored.")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.45))
                 }
-                Button("Unlock on the phone instead") { session.unlockOnPhone() }
+                Button("Unlock on the \(session.noun) instead") { session.unlockOnPhone() }
                     .buttonStyle(.link)
                     .font(.caption)
-                    .help("Turns the phone's screen on and opens its lock screen, so you can unlock it by hand")
-                Text("Pattern locks can't be entered from a computer — unlock those on the phone.")
+                    .help("Turns the \(session.noun)'s screen on and opens its lock screen, so you can unlock it by hand")
+                Text("Pattern locks can't be entered from a computer — unlock those on the \(session.noun).")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.4))
                     .multilineTextAlignment(.center)

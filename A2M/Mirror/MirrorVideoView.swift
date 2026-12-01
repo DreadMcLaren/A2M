@@ -20,6 +20,8 @@ final class MirrorVideoView: NSView {
     private let pacerLock = NSLock()
     private var pacerNeedsReset = true
     private var linkJitter: Double = 0 // guarded by pacerLock
+    private var timebaseDelay: Double? // the delay the timebase was last set to; guarded by pacerLock
+    private var playbackLog = PlaybackLog.Video() // guarded by pacerLock
 
     /// The link is holding traffic back in bursts (e.g. a Mac whose Wi‑Fi pauses twice a second). Touches
     /// sent to the phone then arrive in clumps too, which throws off Android's fling-speed estimate.
@@ -80,25 +82,44 @@ final class MirrorVideoView: NSView {
         if pacerNeedsReset || pacer.maxBuffer != smoothing {
             pacer = FramePacer(maxBuffer: smoothing)
             pacerNeedsReset = false
+            timebaseDelay = nil
         }
         let arrival = CMClockGetTime(CMClockGetHostTimeClock()).seconds
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-        let decision = pacer.frame(arrival: arrival, timestamp: timestamp) // also measures the link
+        // With sound playing, the picture waits for it if the sound needs longer (see AVSync).
+        let shownAfter = refreshLock.withLock { displayLatency }
+        let sync = session?.avSync
+        let floor = sync?.videoFloor(now: arrival, displayLatency: shownAfter)
+        let decision = pacer.frame(arrival: arrival, timestamp: timestamp, floor: floor) // also measures the link
         linkJitter = pacer.jitter
+        let ownNeed = pacer.ownTarget
+        let timed = (smoothing > 0 || floor != nil) && timebase != nil
+        // The clock frames are shown by: set whenever the delay changes, and whenever timed showing
+        // starts (it isn't kept up while frames are shown the moment they arrive).
+        var anchor: Double?
+        if timed {
+            anchor = decision.newDelay ?? (timebaseDelay == nil ? pacer.delay : nil)
+            if let anchor { timebaseDelay = anchor }
+        } else {
+            timebaseDelay = nil
+        }
+        playbackLog.frame(arrival: arrival, late: timed && decision.showNow, retimed: anchor != nil,
+                          delay: pacer.delay, own: ownNeed, floor: floor, jitter: pacer.jitter)
         pacerLock.unlock()
+        if let ownNeed { sync?.setVideoNeed(ownNeed + shownAfter, now: arrival) }
 
-        guard smoothing > 0, timebase != nil else {
-            // Smoothing off: every frame the moment it arrives (lowest latency).
+        guard timed, let timebase else {
+            // Smoothing off and no sound to wait for: every frame the moment it arrives (lowest latency).
             Self.markDisplayImmediately(sample)
             renderer.enqueue(sample)
             return
         }
 
-        if let delay = decision.newDelay, let timebase {
+        if let anchor {
             // Frame time = Mac time − delay, so each frame appears `delay` after it was captured.
-            CMTimebaseSetTime(timebase, time: CMTime(seconds: arrival - delay, preferredTimescale: 1_000_000))
+            CMTimebaseSetTime(timebase, time: CMTime(seconds: arrival - anchor, preferredTimescale: 1_000_000))
         }
-        if decision.showNow || timebase == nil { Self.markDisplayImmediately(sample) }
+        if decision.showNow { Self.markDisplayImmediately(sample) }
         renderer.enqueue(sample)
     }
 
@@ -113,7 +134,7 @@ final class MirrorVideoView: NSView {
     func reset() {
         displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
         pacerLock.lock()
-        pacerNeedsReset = true // a new stream starts its own timing
+        pacerNeedsReset = true // a new stream starts its own timing (and its own clock anchor)
         pacerLock.unlock()
     }
 
@@ -129,6 +150,9 @@ final class MirrorVideoView: NSView {
     private let refreshLock = NSLock()
     private var lastFrameTime: CFTimeInterval = 0   // guarded by refreshLock
     private var refreshRunning = false              // guarded by refreshLock
+    /// From a frame's due time to it being on screen: the wait for the next refresh plus the compositor's
+    /// frame, about 1.5 refreshes (12 ms at 120 Hz, 25 ms at 60). Guarded by refreshLock.
+    private var displayLatency: Double = 0.025
     private static let idleAfter: CFTimeInterval = 1.0
 
     override func viewDidMoveToWindow() {
@@ -164,6 +188,7 @@ final class MirrorVideoView: NSView {
     private func updatePreferredRefreshRate() {
         guard let refreshLink else { return }
         let maxRate = Float(max(window?.screen?.maximumFramesPerSecond ?? 60, 30))
+        refreshLock.withLock { displayLatency = 1.5 / Double(maxRate) }
         refreshLink.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, maxRate), maximum: maxRate, preferred: maxRate)
     }
 
@@ -226,7 +251,6 @@ final class MirrorVideoView: NSView {
         }
         touchActive = false
         releaseMouseButtons()
-        updateCursor(over: false)
         endPinch()
         endScrollDrag(fling: false)
         for code in heldKeys.values {
@@ -373,7 +397,8 @@ final class MirrorVideoView: NSView {
         let dy = event.scrollingDeltaY * scale
         guard dx != 0 || dy != 0 else { return }
         session?.wakeForInput()
-        session?.send(.scroll(x: p.x, y: p.y, width: p.w, height: p.h, h: Float(dx), v: Float(dy), buttons: 0))
+        session?.sendWheel(x: p.x, y: p.y, width: p.w, height: p.h, h: Float(dx), v: Float(dy),
+                           time: event.timestamp, discrete: !event.hasPreciseScrollingDeltas)
     }
 
     // MARK: - Trackpad scrolling → finger drag
@@ -695,7 +720,7 @@ final class MirrorVideoView: NSView {
         if let hoverArea { removeTrackingArea(hoverArea) }
         hoverArea = nil
         guard isDesktop else { return }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
         hoverArea = area
@@ -725,31 +750,12 @@ final class MirrorVideoView: NSView {
         }
     }
 
-    // One pointer, not two: Android draws its own mouse pointer on the desktop (it follows the hover), so
-    // the Mac's cursor hides while it's over the live picture — and comes back over the title bar, when a
-    // status or lock panel is up, and whenever the window isn't the active one.
-    private var cursorHidden = false
-
-    private func updateCursor(over picture: Bool) {
-        let hide = isDesktop && picture && window?.isKeyWindow == true
-            && session?.phase == .running && session?.showsUnlockPanel == false
-        guard hide != cursorHidden else { return }
-        cursorHidden = hide
-        if hide { NSCursor.hide() } else { NSCursor.unhide() }
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        updateCursor(over: false)
-    }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil { updateCursor(over: false) } // never leave the cursor hidden after the window goes
-        super.viewWillMove(toWindow: newWindow)
-    }
+    // The pointer you see is the Mac's own cursor. Android draws a pointer only for a mouse plugged into the
+    // phone, not for one driven from a computer like this, so the Mac's cursor stays visible over the desktop
+    // (DeX shows hover effects under it all the same).
 
     /// Hover with no button held; a drag with any held (clamped to the picture's edge).
     private func mouseMove(_ event: NSEvent) {
-        updateCursor(over: devicePoint(event)?.inside == true)
         guard let session, let p = devicePoint(event), mouseButtons != 0 || p.inside else { return }
         session.sendMouse(mouseButtons == 0 ? .hoverMove : .move, x: p.x, y: p.y, width: p.w, height: p.h,
                           actionButton: 0, buttons: mouseButtons)

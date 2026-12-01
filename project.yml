@@ -36,8 +36,8 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: A2M
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
         INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026. Includes scrcpy-server © Genymobile (Apache License 2.0)."
-        MARKETING_VERSION: "1.0.2"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "2.0"
+        CURRENT_PROJECT_VERSION: "4"
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"
         DEVELOPMENT_TEAM: ""

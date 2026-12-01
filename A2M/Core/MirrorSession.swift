@@ -19,6 +19,14 @@ final class MirrorSession {
         case running
         case failed(String)
         case stopped
+
+        /// Connecting or mirroring.
+        var isLive: Bool {
+            switch self {
+            case .connecting, .running: return true
+            case .failed, .stopped: return false
+            }
+        }
     }
 
     /// The adb link in use; the manager may switch it (USB ↔ Wi‑Fi) before a reconnect.
@@ -84,11 +92,16 @@ final class MirrorSession {
     @ObservationIgnored private var _controlSocket: TCPSocket?
     @ObservationIgnored private var activity: NSObjectProtocol?
     @ObservationIgnored private var serverProcess: Process?
+    /// This run's copy of the server on the phone. The server deletes it as it starts; if mirroring ends
+    /// before it got that far, the copy is removed here.
+    @ObservationIgnored private var serverJar: String?
     @ObservationIgnored private var serverStdin: Pipe?
     /// Replays touches on the phone at the spacing they were made (see TouchHelper); nil until started.
     @ObservationIgnored private var touchHelper: TouchHelper?
     @ObservationIgnored private var forwardPort: UInt16?
     @ObservationIgnored private var audioPlayer: AudioPlayer?
+    /// Keeps this window's sound and picture together (see AVSync).
+    let avSync = AVSync()
     @ObservationIgnored private var serverLog: [String] = []
     @ObservationIgnored private let logLock = NSLock()
     @ObservationIgnored private let controlQueue = DispatchQueue(label: "a2m.control", qos: .userInteractive)
@@ -142,6 +155,10 @@ final class MirrorSession {
     /// phone instead of the phone's own screen. The phone window and a desktop window can be open together.
     let desktop: DesktopKind?
     var isDesktop: Bool { desktop != nil }
+    /// A tablet rather than a phone: only changes how A2M refers to it ("tablet", its icon).
+    var isTablet = false
+    var noun: String { isTablet ? "tablet" : "phone" }
+    var nounSymbol: String { isTablet ? "ipad.landscape" : "smartphone" }
     /// The desktop's virtual screen (set by its window from the Mac screen it opens on).
     @ObservationIgnored var desktopGeometry: DesktopMode.Geometry?
     /// What the window shows as its title.
@@ -187,6 +204,8 @@ final class MirrorSession {
         screenOff = false
         litForUnlock = false
         lostConnection = false
+        avSync.reset() // a new stream: its timing is learned afresh
+        avSync.setPictureWaits(isWireless && options.smoothPlayback) // a cable stays real time (see AVSync)
         if activity == nil {
             // Keep App Nap from throttling the stream threads when the window is in the background.
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical],
@@ -194,6 +213,7 @@ final class MirrorSession {
         }
         phase = .connecting(desktop.map { "Starting \($0.title) on \(title)…" }
                             ?? (isWireless ? "Connecting to \(title) over Wi‑Fi…" : "Connecting to \(title)…"))
+        wantedSettings = settingsNeeded(options) // known from the start, so another window closing keeps them
         onReset?()
         Task { await self.run(gen) }
     }
@@ -206,6 +226,13 @@ final class MirrorSession {
         phase = .stopped
     }
 
+    /// The phone settings mirroring changes with these options (see DeviceSettings).
+    private func settingsNeeded(_ o: MirrorOptions) -> [DeviceSetting] {
+        var changes = (o.stayAwake ? [DeviceSetting.screenOffTimeout] : []) + (o.showTouches ? [.showTouches] : [])
+        if desktop == .experimental { changes.append(.forceDesktopMode) } // with the user's OK (DesktopMode)
+        return changes
+    }
+
     /// Puts back everything A2M changed on the phone for mirroring: whenever mirroring ends — closed, or
     /// failed (the error may stay on screen for a long time, and a retry sets things up again).
     private func restorePhone() {
@@ -214,13 +241,21 @@ final class MirrorSession {
             if foldInfo != nil, screenChoice != .automatic { Foldable.release(serial: serial, deviceID: deviceID) }
             RotationLock.restore(serial: serial, deviceID: deviceID)
         }
+        restoreShared()
+    }
+
+    /// The changes all windows of this phone share (its lock-on-fold setting, timeout, Show taps, desktop
+    /// setting): put back only when no other window of the phone is still open.
+    private func restoreShared() {
         let others = MirrorManager.shared.otherSessions(of: deviceID, besides: self)
+        for other in others { other.keepScreenDarkAfterOtherWindowClosed() }
         guard others.isEmpty else {
             // Another window of this phone is still open: keep what it needs, put back only the rest
             // (e.g. the experimental desktop setting once its window closes).
             let needed = DeviceSetting.allCases.filter { setting in others.contains { $0.wantedSettings.contains(setting) } }
-            let serial = serial, deviceID = deviceID
-            Task { await DeviceSettings.apply(needed, serial: serial, deviceID: deviceID) }
+            // Through the other window's link: this one's may be the link that just dropped.
+            let serial = others.first?.serial ?? serial, deviceID = deviceID, epoch = DeviceSettings.currentEpoch(deviceID)
+            Task { await DeviceSettings.apply(needed, serial: serial, deviceID: deviceID, ifEpoch: epoch) }
             return
         }
         Foldable.restoreFoldLock(serial: serial, deviceID: deviceID) // the phone's own lock-on-fold setting
@@ -245,6 +280,8 @@ final class MirrorSession {
         audioPlayer?.stop(); audioPlayer = nil
         if let p = serverProcess, p.isRunning { p.terminate() }
         serverProcess = nil
+        if let jar = serverJar { ADB.detached(["shell", "rm -f \(jar)"], serial: serial) } // gone already if it started
+        serverJar = nil
         serverStdin = nil
         touchHelper?.stop() // a normal goodbye: the phone's safety net stands down (see syncPhoneCleanup)
         touchHelper = nil
@@ -288,7 +325,7 @@ final class MirrorSession {
             if foldInfo != nil {
                 await Foldable.keepAwakeOnFold(serial: serial, deviceID: deviceID)
                 guard gen == generation else {
-                    if phase == .stopped { Foldable.restoreFoldLock(serial: serial, deviceID: deviceID) }
+                    if phase == .stopped { restoreShared() } // closed meanwhile: don't leave it changed
                     return
                 }
             }
@@ -309,8 +346,7 @@ final class MirrorSession {
             // Phone settings A2M changes while mirroring: saved first, always put back (see DeviceSettings).
             // scrcpy can do this itself, but its clean-up is lost if the phone restarts or the link drops at
             // the wrong moment, and a quick restart can make it save A2M's value as the phone's own.
-            var changes = (o.stayAwake ? [DeviceSetting.screenOffTimeout] : []) + (o.showTouches ? [.showTouches] : [])
-            if desktop == .experimental { changes.append(.forceDesktopMode) } // with the user's OK (DesktopMode)
+            let changes = settingsNeeded(o)
             wantedSettings = changes
             // Together with what other windows of this phone need, so none of theirs is put back.
             let others = MirrorManager.shared.otherSessions(of: deviceID, besides: self)
@@ -319,8 +355,17 @@ final class MirrorSession {
             }
             await DeviceSettings.apply(needed, serial: serial, deviceID: deviceID)
             guard gen == generation else {
-                if phase == .stopped { DeviceSettings.restore(serial: serial, deviceID: deviceID) }
+                if phase == .stopped { restoreShared() }
                 return
+            }
+            if isDesktop {
+                // Android keeps a desktop usable while the phone is locked: know the lock state before the
+                // desktop appears, so it's covered from its first frame (the power watch keeps it current).
+                let r = try? await ADB.run(["shell", "dumpsys trust 2>/dev/null | grep -m1 -o 'deviceLocked=[01]'"],
+                                           serial: serial, timeout: 5)
+                guard gen == generation else { return }
+                // A phone that doesn't report it is treated as the power watch treats it (not locked).
+                updateLocked(r?.stdout.contains("deviceLocked=1") == true)
             }
             var args = [
                 "shell", "CLASSPATH=\(serverPath)", "app_process", "/",
@@ -346,7 +391,9 @@ final class MirrorSession {
             // One window per phone plays its audio: a second capture would clash with the first.
             capturesAudio = o.audio && !others.contains { $0.capturesAudio }
             if capturesAudio { args.append("audio_codec=raw") } else { args.append("audio=false") }
-            if o.powerOffOnClose { args.append("power_off_on_close=true") }
+            // "Lock device when closing the window" isn't left to the server (it would lock the phone whenever
+            // any window closes, including when the phone window hands over to its desktop): MirrorManager
+            // locks it when the last window of the phone closes.
 
             logLock.withLock { serverLog = [] }
             let (process, stdin) = try ADB.spawn(args, serial: serial) { [weak self] line in
@@ -362,6 +409,7 @@ final class MirrorSession {
             serverProcess = process
             serverStdin = stdin
             serverStarted = true
+            serverJar = serverPath
 
             let wantAudio = capturesAudio
             let sockets = try await Task.detached(priority: .userInitiated) { [weak self] () throws -> (TCPSocket, TCPSocket?, TCPSocket, String) in
@@ -403,7 +451,7 @@ final class MirrorSession {
             if Self.isLinkGone(error.localizedDescription) {
                 lostConnection = true
                 if isWireless {
-                    fail("The phone isn't reachable over Wi‑Fi. If Wireless debugging was turned off, turn it back on in Developer options on the phone.", gen: gen)
+                    fail("The \(noun) isn't reachable over Wi‑Fi. If Wireless debugging was turned off, turn it back on in Developer options on the \(noun).", gen: gen)
                     return
                 }
             }
@@ -417,16 +465,35 @@ final class MirrorSession {
     /// Wireless debugging is switched off, the Mac app crashes — the phone puts them back itself.
     @ObservationIgnored private var sentCleanup: [String: String] = [:]
 
+    /// Turns the phone's screen off — locking it — as its power button would, only if it's on. A moment's
+    /// wait first: the mirroring server turns a screen it switched off back on as it exits.
+    static let lockScript = "sleep 1; dumpsys power | grep -q 'mWakefulness=Awake' && input keyevent KEYCODE_POWER"
+
+    /// A step every window of the phone shares (its timeout, Show taps, lock-on-fold), made to run only if
+    /// no other A2M window's helper is still alive on the phone: when a phone window and a desktop window
+    /// use different links and only one drops, the other window still needs those settings. The last helper
+    /// to end runs it. (The helper runs its file as `sh <file>`, so $0 is its own file, named by its pid.)
+    private static func unlessOtherWindowLives(_ step: String) -> String {
+        let others = "for f in /data/local/tmp/a2m-cleanup-*.sh; do [ \"$f\" = \"$0\" ] && continue; "
+            + "p=${f##*/a2m-cleanup-}; p=${p%.sh}; case $p in ''|*[!0-9]*) continue;; esac; "
+            + "[ -d \"/proc/$p\" ] && echo y; done"
+        return "if [ -z \"$(\(others))\" ]; then \(step); fi"
+    }
+
     func syncPhoneCleanup() {
         guard let helper = touchHelper, helper.isReady else { return }
         var wanted: [(String, String?)] = [
-            ("fold", Foldable.foldLockCleanupScript(deviceID: deviceID)),
-            ("settings", DeviceSettings.restoreScript(deviceID: deviceID)),
+            ("fold", Foldable.foldLockCleanupScript(deviceID: deviceID).map(Self.unlessOtherWindowLives)),
+            ("settings", DeviceSettings.restoreScript(deviceID: deviceID).map(Self.unlessOtherWindowLives)),
         ]
         if !isDesktop { // the phone window's own changes to the phone's screen
             wanted += [("rotation", RotationLock.cleanupScript(deviceID: deviceID)),
                        ("screen", Foldable.forcedScreenCleanupScript(deviceID: deviceID))]
         }
+        // "Lock device when closing the window" also when mirroring ends without a goodbye (the link dropped,
+        // A2M quit unexpectedly) — once no window of the phone is left. Named to run last (steps run in
+        // name order), after everything else is put back.
+        wanted.append(("zz-lock", options.powerOffOnClose ? Self.unlessOtherWindowLives(Self.lockScript) : nil))
         for (key, script) in wanted where sentCleanup[key] != script {
             helper.setCleanup(key, script: script)
             sentCleanup[key] = script
@@ -556,7 +623,7 @@ final class MirrorSession {
         do {
             let codecID = try socket.readExactly(4).be32(0)
             guard codecID == Scrcpy.CodecID.raw.rawValue else { return } // disabled or unsupported (Android < 11)
-            let player = AudioPlayer()
+            let player = AudioPlayer(sync: avSync)
             try player.start()
             DispatchQueue.main.async { [weak self] in
                 guard let self, gen == self.generation else { player.stop(); return }
@@ -571,7 +638,7 @@ final class MirrorSession {
                 let length = Int(header.be32(8))
                 guard length <= Self.maxAudioPacket else { return } // audio is optional: just stop it
                 let payload = try socket.readExactly(length)
-                if flags & Scrcpy.flagConfig == 0 { player.enqueue(payload) }
+                if flags & Scrcpy.flagConfig == 0 { player.enqueue(payload, pts: flags & Scrcpy.ptsMask) }
             }
         } catch {
             // Audio is optional; video loop reports connection loss.
@@ -618,12 +685,21 @@ final class MirrorSession {
         autoRetryCount = 0
         if isWireless { startLivenessCheck(gen) }
         startPowerWatch(gen)
+        // "Turn device screen off while mirroring": the phone's own screen goes dark whichever window
+        // mirrors it — the phone window, or its desktop (which runs on a screen of its own). A locked
+        // phone keeps its screen until it's unlocked (it may be unlocked by hand), then goes dark.
+        if options.screenOff {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self, gen == self.generation else { return }
+                if self.deviceLocked { self.screenOff = true } else { self.setScreenOff(true, announce: false) }
+            }
+        }
         // The rest concerns the phone's own screen: the phone window's job, not a desktop's.
         guard !isDesktop else {
             let tipKey = "DesktopTipShown"
             if !UserDefaults.standard.bool(forKey: tipKey) {
                 UserDefaults.standard.set(true, forKey: tipKey)
-                showToast("cursorarrow.click.2", "Right-click opens menus, scroll to scroll. Close this window to end \(desktop?.title ?? "the desktop") — open apps move to the phone.", duration: 7)
+                showToast("cursorarrow.click.2", "Right-click opens menus, scroll to scroll. Close this window to end \(desktop?.title ?? "the desktop") — open apps move to the \(noun)'s own screen.", duration: 7)
             }
             return
         }
@@ -634,10 +710,18 @@ final class MirrorSession {
             let found = await DisplayInfo.list(serial: self.serial)
             if self.isCurrent(gen), !found.isEmpty { self.displays = found }
         }
-        if options.screenOff {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                guard let self, gen == self.generation else { return }
-                self.setScreenOff(true, announce: false)
+    }
+
+    /// Another window of this phone just closed (e.g. the phone window handing over to its desktop, or
+    /// back): its server turns the phone's screen back on as it exits, which can land just after this
+    /// window darkened it. Darken it again a moment later.
+    func keepScreenDarkAfterOtherWindowClosed() {
+        let gen = generation
+        for delay in [1.0, 2.5, 4.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.isCurrent(gen), self.phase == .running, self.screenOff, !self.litForUnlock,
+                      !self.deviceLocked else { return }
+                self.send(.setDisplayPower(false))
             }
         }
     }
@@ -656,11 +740,9 @@ final class MirrorSession {
                     self.foldDetectRetries += 1
                     if let info = await Foldable.detect(serial: serial), self.isCurrent(gen) {
                         self.foldInfo = info
-                        self.announceFoldableOnce()
+                        if !self.isDesktop { self.announceFoldableOnce() } // the screen picker is the phone window's
                         await Foldable.keepAwakeOnFold(serial: serial, deviceID: self.deviceID)
-                        if !self.isCurrent(gen), self.phase == .stopped {
-                            Foldable.restoreFoldLock(serial: serial, deviceID: self.deviceID)
-                        }
+                        if !self.isCurrent(gen), self.phase == .stopped { self.restoreShared() }
                     }
                 }
                 self.syncPhoneCleanup()
@@ -708,6 +790,9 @@ final class MirrorSession {
                         guard let self, self.isCurrent(gen), self.phase == .running, !self.screenOff else { return }
                         self.setScreenOff(true, announce: false)
                     }
+                } else if screenOff {
+                    // It was left lit while locked (see keepDark): dark again now it's unlocked.
+                    keepDark(after: 1)
                 }
             }
         }
@@ -733,7 +818,7 @@ final class MirrorSession {
             guard let self, self.isCurrent(gen), self.deviceLocked else { return }
             await self.swipeUp()
         }
-        showToast("hand.point.up.left", "Unlock it on the phone — its screen is on."
+        showToast("hand.point.up.left", "Unlock it on the \(noun) — its screen is on."
                   + (litForUnlock ? " It goes dark again once unlocked." : ""), duration: 5)
     }
 
@@ -830,11 +915,13 @@ final class MirrorSession {
     }
 
     /// With the screen-off option on, turns the phone's panel off again after something lit it.
+    /// Not while the phone is locked: its screen is how it gets unlocked by hand (a press of its power
+    /// button would otherwise be darkened straight away). It goes dark once unlocked (updateLocked).
     private func keepDark(after delay: Double) {
         guard screenOff else { return }
         let gen = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.isCurrent(gen), self.screenOff, self.phase == .running else { return }
+            guard let self, self.isCurrent(gen), self.screenOff, self.phase == .running, !self.deviceLocked else { return }
             self.send(.setDisplayPower(false))
         }
     }
@@ -917,9 +1004,7 @@ final class MirrorSession {
     var pacesTouches: Bool { touchHelper?.isReady == true && ordinaryPointers.isEmpty }
     @ObservationIgnored private var ordinaryPointers: Set<UInt64> = []
 
-    /// Sends a touch. `time` is when it happened (NSEvent.timestamp). A `paced` gesture (scrolling, pinching)
-    /// is replayed on the phone a small, measured delay later so it moves as evenly as it was made; an
-    /// unpaced one (a click) is used the moment it arrives.
+    /// What a desktop window still passes on while the phone is locked: waking it, and housekeeping.
     private static func allowedWhileLocked(_ message: ControlMessage) -> Bool {
         switch message {
         case let .keycode(_, keycode, _, _): return keycode == AndroidKey.wakeup || keycode == AndroidKey.power
@@ -939,6 +1024,23 @@ final class MirrorSession {
         controlQueue.async { try? socket.write(data) }
     }
 
+    /// Mouse-wheel scrolling on the phone window. Through the helper (see TouchHelper) it's replayed at the
+    /// spacing it was made — over Wi‑Fi, wheel steps otherwise reach the phone in clumps and the content
+    /// jumps — and a clicky wheel's notch is spread into small steps so it glides like on a Mac.
+    func sendWheel(x: Int32, y: Int32, width: UInt16, height: UInt16, h: Float, v: Float,
+                   time: TimeInterval, discrete: Bool) {
+        guard h.isFinite, v.isFinite else { return }
+        if !isDesktop, let helper = touchHelper, helper.isReady {
+            helper.wheel(x: x, y: y, width: width, height: height, h: h, v: v, time: time,
+                         pacing: playbackSmoothing, display: displayId, spread: discrete ? 0.1 : 0)
+            return
+        }
+        send(.scroll(x: x, y: y, width: width, height: height, h: h, v: v, buttons: 0))
+    }
+
+    /// Sends a touch. `time` is when it happened (NSEvent.timestamp). A `paced` gesture (scrolling, pinching)
+    /// is replayed on the phone a small, measured delay later so it moves as evenly as it was made; an
+    /// unpaced one (a click) is used the moment it arrives.
     func sendTouch(_ action: AndroidMotionAction, pointer: UInt64, x: Int32, y: Int32, width: UInt16, height: UInt16,
                    time: TimeInterval, paced: Bool) {
         // A gesture that started the ordinary way (before the helper was up) finishes that way; a new
@@ -1105,7 +1207,7 @@ final class MirrorSession {
         guard !warnedInputBlocked else { return }
         warnedInputBlocked = true
         showToast("hand.raised.fill",
-                  "Your phone is blocking taps and typing. Xiaomi: turn on “USB debugging (Security settings)”. OPPO/realme: turn on “Disable permission monitoring”. Then reconnect.",
+                  "Your \(noun) is blocking taps and typing. Xiaomi: turn on “USB debugging (Security settings)”. OPPO/realme: turn on “Disable permission monitoring”. Then reconnect.",
                   duration: 9)
     }
 

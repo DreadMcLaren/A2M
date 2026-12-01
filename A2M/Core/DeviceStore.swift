@@ -107,6 +107,16 @@ struct AndroidDevice: Identifiable, Hashable {
 
     var symbol: String { isFoldable ? "rectangle.portrait.split.2x1" : isTablet ? "ipad.landscape" : "smartphone" }
 
+    /// A Samsung device whose One UI is too old to open DeX in a window of its own (it needs One UI 8).
+    var hasOlderOneUI: Bool { manufacturer?.lowercased() == "samsung" && (oneUI ?? 0) > 0 && (oneUI ?? 0) < 80000 }
+    /// "One UI 7.1" from 70100.
+    var oneUIName: String? {
+        guard let v = oneUI, v > 0 else { return nil }
+        let minor = (v / 100) % 100
+        return "One UI \(v / 10000)" + (minor > 0 ? ".\(minor)" : "")
+    }
+    var noun: String { isTablet ? "tablet" : "phone" }
+
     /// Which desktop A2M can open on this device (see DesktopMode), if any.
     var desktopKind: DesktopKind? {
         guard state == .device, (sdk ?? 0) >= 29 else { return nil } // virtual screens need Android 10+
@@ -289,7 +299,7 @@ final class DeviceStore {
             if device.manufacturer == nil, let saved = SavedDevices.shared.entry(for: id) {
                 device.marketName = saved.name
                 device.isFoldable = saved.isFoldable
-                device.isTablet = saved.isTablet
+                device.isTablet = saved.isTablet && !saved.isFoldable // saved by older versions as a tablet
             }
             merged.append(device)
         }
@@ -386,8 +396,8 @@ final class DeviceStore {
             if line.hasPrefix("oneui=") { d.oneUI = Int(line.dropFirst("oneui=".count)) } // e.g. 80000 = One UI 8.0
         }
         // Not every tablet says so in its build characteristics: Android's own rule is a screen at least
-        // 600 dp across its shorter side.
-        if !d.isTablet, let screen, let density, density > 0, min(screen.w, screen.h) / (density / 160) >= 600 {
+        // 600 dp across its shorter side. A foldable's inner screen passes that rule too, but it's a phone.
+        if !d.isTablet, !d.isFoldable, let screen, let density, density > 0, min(screen.w, screen.h) / (density / 160) >= 600 {
             d.isTablet = true
         }
         guard rawLinks.contains(where: { $0.serial == serial }) else { return } // went away meanwhile

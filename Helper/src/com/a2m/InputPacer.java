@@ -11,7 +11,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.lang.reflect.Method;
-import java.util.ArrayDeque;
+import java.util.LinkedList;
+import java.util.ListIterator;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -32,6 +33,10 @@ import java.util.TreeMap;
  *   t TIME ACTION POINTER X Y W H CAP DISP  touch: ACTION 0 down, 1 up, 2 move, 3 cancel; X/Y in a W×H
  *                                           picture of the screen; CAP = most delay (µs) a gesture starting
  *                                           here may use (0 = as soon as it arrives); DISP = display id
+ *   w TIME X Y W H HS VS CAP DISP SPREAD    mouse wheel at X/Y: HS/VS scroll amounts (wheel notches, may be
+ *                                           fractional); paced like touches (CAP as above); SPREAD = ms to
+ *                                           spread it over in small steps (a clicky wheel's notch then
+ *                                           glides instead of jumping; 0 = all at once)
  *   c                                       cancel now: drop what's queued and lift every finger
  *   x KEY BASE64 | x KEY -                  set (or clear) a cleanup step: a shell script that puts back
  *                                           something A2M changed on the phone (see below)
@@ -50,7 +55,7 @@ public final class InputPacer {
     private final long[] transits = new long[WINDOW];
     private int count, next;
 
-    private final ArrayDeque<Event> queue = new ArrayDeque<>();
+    private final LinkedList<Event> queue = new LinkedList<>(); // in injection order (see queueByTime)
     private final Object lock = new Object();
     private boolean quit;
 
@@ -58,6 +63,10 @@ public final class InputPacer {
     private boolean gestureActive;
     private final java.util.HashSet<Integer> readerPointers = new java.util.HashSet<>(); // fingers down
     private long gestureOffset;   // added to the Mac time to get the phone time to inject at
+    // Wheel scrolling is paced on its own schedule: a burst of wheel movement shares one offset.
+    private long wheelOffset;
+    private long lastWheelSent = Long.MIN_VALUE;
+    private static final long WHEEL_BURST_GAP_NS = 300_000_000L; // a pause this long starts a new burst
 
     // Cleanup steps (reader thread only) and the file the watcher runs if this process ends unexpectedly.
     private final TreeMap<String, String> cleanup = new TreeMap<>();
@@ -72,6 +81,8 @@ public final class InputPacer {
         int action, pointer, x, y, w, h, display;
         long at;          // phone time (ns, uptime clock) to inject at
         boolean interrupt;
+        boolean wheel;    // a mouse-wheel step (hscroll/vscroll), not a touch
+        float hscroll, vscroll;
     }
 
     public static void main(String[] args) {
@@ -121,6 +132,8 @@ public final class InputPacer {
                     note(arrival - parseLong(line, 1) * 1000);
                 } else if (cmd == 't') {
                     touch(line, arrival);
+                } else if (cmd == 'w') {
+                    wheel(line, arrival);
                 }
             } catch (RuntimeException ignored) {
                 // a malformed line: skip it
@@ -258,6 +271,56 @@ public final class InputPacer {
         synchronized (lock) { queue.add(e); lock.notifyAll(); }
     }
 
+    private void wheel(String line, long arrival) {
+        String[] f = line.split(" ");
+        if (f.length < 11) return;
+        long sent = Long.parseLong(f[1]) * 1000;
+        int x = Integer.parseInt(f[2]), y = Integer.parseInt(f[3]);
+        int w = Integer.parseInt(f[4]), h = Integer.parseInt(f[5]);
+        float hs = Float.parseFloat(f[6]), vs = Float.parseFloat(f[7]);
+        long cap = Long.parseLong(f[8]) * 1000;
+        int disp = Integer.parseInt(f[9]);
+        long spread = Math.max(0, Math.min(500, Long.parseLong(f[10]))) * 1_000_000L;
+        if (Float.isNaN(hs) || Float.isNaN(vs) || Float.isInfinite(hs) || Float.isInfinite(vs)) return;
+        long transit = arrival - sent;
+        note(transit);
+        // A new burst of wheel movement picks its delay once (like a touch gesture), so the steps within
+        // it keep the spacing they were made with.
+        if (lastWheelSent == Long.MIN_VALUE || sent - lastWheelSent > WHEEL_BURST_GAP_NS || sent < lastWheelSent) {
+            long min = minTransit();
+            long buffer = cap <= 0 ? 0 : Math.min(cap, jitter(min) + MARGIN_NS);
+            wheelOffset = cap <= 0 ? transit : min + buffer;
+        }
+        lastWheelSent = sent;
+        int steps = spread <= 0 ? 1 : (int) Math.max(1, Math.min(16, spread / 8_000_000L));
+        synchronized (lock) {
+            for (int i = 0; i < steps; i++) {
+                Event e = new Event();
+                e.wheel = true;
+                e.x = x; e.y = y; e.w = w; e.h = h; e.display = disp;
+                e.hscroll = hs / steps;
+                e.vscroll = vs / steps;
+                e.at = sent + wheelOffset + (steps == 1 ? 0 : i * spread / steps);
+                queueByTime(e);
+            }
+            lock.notifyAll();
+        }
+    }
+
+    /**
+     * Puts a wheel step in its place by time. A quickly spun wheel's notches overlap (each is spread over
+     * ~100 ms, and they come faster than that): queued simply in turn, a notch's early steps would wait
+     * behind the previous notch's late ones and then go out in a burst. In time order they interleave
+     * evenly. (Touches stay in turn: their times only ever increase.) Under the lock.
+     */
+    private void queueByTime(Event e) {
+        ListIterator<Event> it = queue.listIterator(queue.size());
+        while (it.hasPrevious()) {
+            if (it.previous().at <= e.at) { it.next(); break; }
+        }
+        it.add(e);
+    }
+
     private void interrupt() {
         gestureActive = false;
         readerPointers.clear();
@@ -312,6 +375,7 @@ public final class InputPacer {
 
     private void apply(Event e) throws Exception {
         long now = SystemClock.uptimeMillis();
+        if (e.wheel) { scroll(e, Math.min(now, e.at / 1_000_000)); return; }
         if (e.interrupt) {
             if (!pointers.isEmpty() && !ignoring) send(MotionEvent.ACTION_CANCEL, Math.max(now, lastTime));
             pointers.clear();
@@ -420,6 +484,41 @@ public final class InputPacer {
             inject.invoke(manager, event, 0); // asynchronous, like scrcpy
             if (debug) System.out.println("inj " + masked + " t=" + time + " now=" + SystemClock.uptimeMillis()
                     + " y=" + (n > 0 ? (int) pointers.get(0).y : -1));
+        } finally {
+            event.recycle();
+        }
+    }
+
+    // The screen size for wheel steps, looked up at most twice a second (they come many per second).
+    private int wheelDisplay = -1, wheelW, wheelH;
+    private long wheelSizeAt;
+
+    /** One mouse-wheel step, as a mouse on the phone would send it. */
+    private void scroll(Event e, long time) throws Exception {
+        if (e.display != wheelDisplay || time - wheelSizeAt > 500) {
+            int keepW = dispW, keepH = dispH; // screenSize() writes these; the touch path owns them
+            screenSize(e.display);
+            wheelW = dispW; wheelH = dispH;
+            dispW = keepW; dispH = keepH;
+            wheelDisplay = e.display;
+            wheelSizeAt = time;
+        }
+        float sx = wheelW > 0 && e.w > 0 ? (float) wheelW / e.w : 1f;
+        float sy = wheelH > 0 && e.h > 0 ? (float) wheelH / e.h : 1f;
+        MotionEvent.PointerProperties[] props = { new MotionEvent.PointerProperties() };
+        props[0].id = 0;
+        props[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
+        MotionEvent.PointerCoords[] coords = { new MotionEvent.PointerCoords() };
+        coords[0].x = e.x * sx;
+        coords[0].y = e.y * sy;
+        coords[0].setAxisValue(MotionEvent.AXIS_HSCROLL, e.hscroll);
+        coords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, e.vscroll);
+        MotionEvent event = MotionEvent.obtain(time, time, MotionEvent.ACTION_SCROLL, 1, props, coords, 0, 0, 1f, 1f, 0, 0,
+                InputDevice.SOURCE_MOUSE, 0);
+        try {
+            if (e.display != 0 && setDisplayId != null) setDisplayId.invoke(event, e.display);
+            inject.invoke(manager, event, 0);
+            if (debug) System.out.println("whl v=" + e.vscroll + " t=" + time + " now=" + SystemClock.uptimeMillis());
         } finally {
             event.recycle();
         }

@@ -15,6 +15,9 @@ enum Pref {
     static let connection = "preferredConnection"
     static let wirelessBitRate = "wirelessBitRateMbps"
     static let smoothPlayback = "smoothPlayback"
+    /// Keep the phone/tablet window open beside its Samsung DeX / Desktop Mode window. Off: the desktop
+    /// takes its place, and the phone window comes back when the desktop closes.
+    static let keepPhoneWithDesktop = "keepPhoneWindowWithDesktop"
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
@@ -31,6 +34,7 @@ enum Pref {
             connection: "wireless",
             wirelessBitRate: 8,
             smoothPlayback: true,
+            keepPhoneWithDesktop: false,
         ])
     }
 }

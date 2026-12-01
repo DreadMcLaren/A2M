@@ -716,7 +716,7 @@ struct ConnectStep: View {
             updateListening()
         }
         .onChange(of: chosenMakerRaw) { _, _ in updateListening() }
-        .sheet(isPresented: $showPairingCode) { PairingView() }
+        .sheet(isPresented: $showPairingCode) { PairingView(initialMode: .code) }
     }
 
     /// Listen for QR pairing only while the QR code is on screen.
@@ -724,7 +724,7 @@ struct ConnectStep: View {
         let showingQR = wirelessMode && ready.isEmpty && waitingForAllow == nil && phoneNeedingDebugging == nil
             && chosenMaker != nil
         if showingQR {
-            if pairing.status == .idle || pairing.status == .waiting { pairing.startQRListening() }
+            pairing.ensureQRListening()
         } else {
             pairing.stop()
         }
@@ -1012,6 +1012,8 @@ struct ConnectStep: View {
                 Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
                 Text(message).foregroundStyle(.secondary).lineLimit(2)
                 Button("Retry") { pairing.startQRListening() }.buttonStyle(.link)
+            case .needsPort(let host):
+                PairedPortEntry(pairing: pairing, host: host)
             }
         }
         .font(.callout)

@@ -45,10 +45,36 @@ final class WirelessManager {
     @ObservationIgnored private var sleeper: Task<Void, Never>?
     @ObservationIgnored private var kicked = false
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
-    @ObservationIgnored private var browser: NWBrowser?
+    /// Phones announcing Wireless debugging, seen by macOS's Bonjour (see Bonjour).
+    @ObservationIgnored private var connectWatcher: Bonjour.Watcher?
+    /// When each phone's port was last looked for directly (see PortFinder): at most every few minutes.
+    @ObservationIgnored private var lastPortSearch: [String: Date] = [:]
+    static let portSearchInterval: TimeInterval = 90
+    /// Right after a phone drops off Wi‑Fi (e.g. Wireless debugging was switched off and on), its new port
+    /// is searched for often, so it's back within seconds; after this long, every `portSearchInterval`.
+    static let eagerSearchWindow: TimeInterval = 180
+    static let eagerSearchInterval: TimeInterval = 10
+    /// When each remembered phone was first found missing from Wi‑Fi (cleared once it's back).
+    @ObservationIgnored private var missingSince: [String: Date] = [:]
+
+    /// How often a missing phone's port is searched for: often right after it dropped off, then less and
+    /// less (a phone left with Wireless debugging off isn't probed all day).
+    private func searchInterval(_ id: String) -> TimeInterval {
+        let missing = missingSince[id].map { Date().timeIntervalSince($0) } ?? 0
+        if missing < Self.eagerSearchWindow { return Self.eagerSearchInterval }
+        return missing < 15 * 60 ? Self.portSearchInterval : 5 * 60
+    }
+
+    /// Whether the phone dropped off recently enough to be looked for eagerly.
+    private func recentlyLost(_ id: String) -> Bool {
+        missingSince[id].map { Date().timeIntervalSince($0) < Self.eagerSearchWindow } ?? false
+    }
+    /// Phones whose Wi‑Fi address was looked up this launch (known only by their announced name so far);
+    /// once each, so a phone that doesn't say isn't asked on every update.
+    @ObservationIgnored private var lookedUpIP: Set<String> = []
 
     static let localNetworkSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!
-    static let localNetworkMessage = "macOS is blocking A2M from your local network. Turn on A2M in System Settings › Privacy & Security › Local Network, then try again."
+    nonisolated static let localNetworkMessage = "macOS is blocking A2M from your local network. Turn on A2M in System Settings › Privacy & Security › Local Network, then try again."
 
     /// True when a failure reason is macOS's Local Network privacy setting.
     static func isLocalNetworkBlock(_ reason: String) -> Bool { reason == localNetworkMessage }
@@ -78,7 +104,9 @@ final class WirelessManager {
                 await self?.reconnectKnown()
                 guard let self else { return }
                 if self.kicked { continue } // something changed while that ran: go again now
-                let nap = Task { _ = try? await Task.sleep(for: .seconds(8)) }
+                // A phone that just dropped off is looked for again almost at once; otherwise every 8 s.
+                let rest: Double = self.missingSince.keys.contains(where: { self.recentlyLost($0) }) ? 2 : 8
+                let nap = Task { _ = try? await Task.sleep(for: .seconds(rest)) }
                 self.sleeper = nap
                 await nap.value
                 self.sleeper = nil
@@ -92,8 +120,8 @@ final class WirelessManager {
         loop = nil
         pathMonitor?.cancel()
         pathMonitor = nil
-        browser?.cancel()
-        browser = nil
+        connectWatcher?.stop()
+        connectWatcher = nil
     }
 
     /// Try remembered phones again right away, forgetting the backoff: something changed that may let
@@ -101,6 +129,8 @@ final class WirelessManager {
     private func kick() {
         failures.removeAll()
         nextAttempt.removeAll()
+        // Something changed (e.g. this Mac rejoined the network): look for missing phones eagerly again.
+        for id in missingSince.keys { missingSince[id] = Date() }
         kicked = true
         sleeper?.cancel()
     }
@@ -121,14 +151,14 @@ final class WirelessManager {
         monitor.start(queue: .main)
         pathMonitor = monitor
 
-        let browser = NWBrowser(for: .bonjour(type: "_adb-tls-connect._tcp", domain: nil), using: .tcp)
-        browser.browseResultsChangedHandler = { [weak self] _, changes in
-            let appeared = changes.contains { if case .added = $0 { return true } else { return false } }
-            guard appeared else { return }
+        let watcher = Bonjour.Watcher(type: WirelessPairing.connectType)
+        var seen: Set<String> = []
+        watcher.onChange = { [weak self] names in
+            defer { seen = names }
+            guard !names.subtracting(seen).isEmpty else { return } // only when a phone appears
             Task { @MainActor in self?.kick() }
         }
-        browser.start(queue: .main)
-        self.browser = browser
+        connectWatcher = watcher
     }
 
     // MARK: - Device updates
@@ -156,8 +186,21 @@ final class WirelessManager {
                                         name: device.displayName, ip: ip)
                 }
                 if previous != endpoint { remember(device.id, endpoint) }
+                // Known only by its announced name: learn its Wi‑Fi address, so its new port can be found
+                // directly later if the announcements don't reach this Mac.
+                if endpoint.ip == nil, !lookedUpIP.contains(device.id) {
+                    lookedUpIP.insert(device.id)
+                    let id = device.id, serial = wifi.serial
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        guard let ip = await self.wifiAddress(serial: serial), var current = self.known[id] else { return }
+                        current.ip = ip
+                        self.remember(id, current)
+                    }
+                }
                 // It's on Wi‑Fi now, so an earlier failure no longer applies.
                 if case .failed = setup[device.id] { setup[device.id] = nil }
+                missingSince[device.id] = nil // back, however it came back
             }
             autoSetupIfNeeded(device)
             dropStaleLinks(device)
@@ -311,30 +354,53 @@ final class WirelessManager {
     private func reconnect(_ id: String, force: Bool) async {
         guard let endpoint = known[id] else { return }
         if !force, let next = nextAttempt[id], Date() < next { return }
+        if missingSince[id] == nil { missingSince[id] = Date() }
         let ok = await attempt(endpoint, id: id)
         if ok {
             failures[id] = nil
             nextAttempt[id] = nil
+            missingSince[id] = nil
         } else {
             let n = (failures[id] ?? 0) + 1
             failures[id] = n
-            nextAttempt[id] = Date().addingTimeInterval(min(8 * pow(2, Double(n - 1)), 30))
+            // Just dropped off: keep trying every round; later, back off to every 30 s.
+            nextAttempt[id] = recentlyLost(id) ? nil : Date().addingTimeInterval(min(8 * pow(2, Double(n - 1)), 30))
         }
     }
 
     @MainActor
     private func attempt(_ endpoint: Endpoint, id: String) async -> Bool {
         var address = endpoint.address
+        let ip = Self.host(of: address) ?? endpoint.ip
         if endpoint.method == "tls" {
-            // Wireless debugging picks a new port each time it's turned on; look it up.
-            let host = Self.host(of: address) ?? endpoint.ip
-            if let service = await mdnsConnectService(ip: host, hardwareSerial: id) {
+            // Wireless debugging picks a new port each time it's turned on; look it up — adb's discovery,
+            // then macOS's (either can miss it on some networks).
+            if let service = await mdnsConnectService(ip: ip, hardwareSerial: id) {
                 address = service.address
-            } else if Self.host(of: address) == nil {
-                return false // advertised by name only, and not around right now
+            } else if let found = await bonjourConnectAddress(serial: id) {
+                address = found
             }
         }
-        return await connect(address)
+        if Self.host(of: address) != nil, await connect(address) { return true }
+        // The saved port no longer answers and the new one wasn't announced: look for it on the phone itself.
+        guard endpoint.method == "tls", let ip else { return false }
+        let interval = searchInterval(id)
+        if let last = lastPortSearch[id], Date().timeIntervalSince(last) < interval { return false }
+        // Only a phone that's on the network counts as a search (so it's searched as soon as it's back).
+        guard await LocalNetwork.probe(ip) == .reachable else { return false }
+        lastPortSearch[id] = Date()
+        guard await PortFinder.findWirelessDebugging(on: ip, serial: id) != nil else { return false }
+        await DeviceStore.shared.refresh() // the new address is remembered as the phone's Wi‑Fi link appears
+        return true
+    }
+
+    /// The address macOS's Bonjour finds for this phone's Wireless debugging, if it's announcing.
+    @MainActor
+    private func bonjourConnectAddress(serial: String) async -> String? {
+        for name in connectWatcher?.names ?? [] where AndroidDevice.hardwareSerial(fromMDNSName: name) == serial {
+            if let address = await Bonjour.address(of: name, type: WirelessPairing.connectType, timeout: 2) { return address }
+        }
+        return nil
     }
 
     // MARK: - Helpers
@@ -352,6 +418,8 @@ final class WirelessManager {
     func forget(_ device: AndroidDevice) async {
         known[device.id] = nil
         setup[device.id] = nil
+        missingSince[device.id] = nil
+        lastPortSearch[device.id] = nil
         optedOut.insert(device.id) // the user chose the cable for this phone; respect that from now on
         if let data = try? JSONEncoder().encode(known) { UserDefaults.standard.set(data, forKey: storeKey) }
         for link in device.links where link.kind == .wifi {
@@ -410,11 +478,18 @@ final class WirelessManager {
     func isKnown(_ device: AndroidDevice) -> Bool { known[device.id] != nil }
 
     /// `adb connect`; true once the link is up and authorized.
-    private func connect(_ address: String) async -> Bool {
+    private func connect(_ address: String, recovering: Bool = true) async -> Bool {
+        let started = Date()
         guard let r = try? await ADB.run(["connect", address], timeout: 8) else { return false }
+        let elapsed = Date().timeIntervalSince(started)
         let out = r.combined.lowercased()
         guard out.contains("connected to") && !out.contains("failed") && !out.contains("cannot") else {
             lastConnectError = out
+            // macOS may be refusing adb's server rather than A2M (see LocalNetwork): fix that and retry.
+            if recovering, Self.blockedByPrivacy(out), let ip = Self.host(of: address),
+               await LocalNetwork.recover(ip: ip, reason: out, elapsed: elapsed) == .restartedADB {
+                return await connect(address, recovering: false)
+            }
             return false
         }
         // Give adb a moment to authenticate, then confirm it's usable.
@@ -429,8 +504,9 @@ final class WirelessManager {
     }
 
     /// macOS Local Network privacy shows up as "not permitted" / "no route to host" on LAN connects.
-    private static func blockedByPrivacy(_ error: String) -> Bool {
-        error.contains("not permitted") || error.contains("no route to host")
+    nonisolated static func blockedByPrivacy(_ error: String) -> Bool {
+        let error = error.lowercased()
+        return error.contains("not permitted") || error.contains("no route to host")
     }
 
     struct MDNSService { let name: String; let type: String; let address: String }

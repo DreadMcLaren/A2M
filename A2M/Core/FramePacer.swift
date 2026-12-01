@@ -27,6 +27,8 @@ struct FramePacer {
     /// How unevenly frames have been arriving lately (99th percentile, seconds), whether or not smoothing
     /// is on. A link that holds traffic back in bursts (e.g. a Mac whose Wi‑Fi pauses) shows up here.
     private(set) var jitter: Double = 0
+    /// The delay the picture itself needs (link latency + jitter buffer), before any wait for the sound.
+    private(set) var ownTarget: Double?
     private var framesSinceAnchor = 0
 
     init(maxBuffer: Double) {
@@ -38,11 +40,13 @@ struct FramePacer {
         next = 0
         delay = nil
         jitter = 0
+        ownTarget = nil
         framesSinceAnchor = 0
     }
 
-    /// Call for every frame, in arrival order.
-    mutating func frame(arrival: Double, timestamp: Double) -> Decision {
+    /// Call for every frame, in arrival order. `floor`: the least delay to use, so the picture waits
+    /// for the sound (see AVSync); nil without sound.
+    mutating func frame(arrival: Double, timestamp: Double, floor: Double? = nil) -> Decision {
         let transit = arrival - timestamp
         // A new encoder session (rotation, screen switch, restart) can restart the timestamps: start over.
         if let delay, abs(transit - delay) > 1.0 { reset() }
@@ -66,7 +70,8 @@ struct FramePacer {
             jitter = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.99))]
             buffer = maxBuffer <= 0 ? 0 : min(maxBuffer, jitter + 0.002)
         }
-        let target = base + buffer
+        ownTarget = base + buffer
+        let target = max(base + buffer, floor ?? -.infinity)
 
         var newDelay: Double?
         if let current = delay {

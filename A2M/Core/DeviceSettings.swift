@@ -55,6 +55,8 @@ enum DeviceSettings {
     /// late restore can't undo the new session's values (closing and reopening a window quickly).
     nonisolated(unsafe) private static var lastRestore: [String: Date] = [:]
     static let restoreSettleTime: TimeInterval = 1.5
+    /// The epoch of the device's latest restore.
+    nonisolated(unsafe) private static var restoreEpochs: [String: Int] = [:]
 
     private static func withSaved<T>(_ body: (inout [String: [String: String]]) -> T) -> T {
         lock.lock(); defer { lock.unlock() }
@@ -65,33 +67,38 @@ enum DeviceSettings {
         return result
     }
 
-    private static func bumpEpoch(_ deviceID: String) -> Int {
+    /// Bumps the device's epoch; with `ifCurrent`, only if nothing else has since it was read (else nil).
+    private static func bumpEpoch(_ deviceID: String, ifCurrent expected: Int? = nil) -> Int? {
         lock.lock(); defer { lock.unlock() }
+        if let expected, (epochs[deviceID] ?? 0) != expected { return nil }
         let next = (epochs[deviceID] ?? 0) + 1
         epochs[deviceID] = next
         return next
     }
 
-    private static func currentEpoch(_ deviceID: String) -> Int {
+    static func currentEpoch(_ deviceID: String) -> Int {
         lock.lock(); defer { lock.unlock() }
         return epochs[deviceID] ?? 0
     }
 
     static func hasSaved(_ deviceID: String) -> Bool { withSaved { !($0[deviceID]?.isEmpty ?? true) } }
 
-    /// Sets A2M's mirroring value for each setting, saving the phone's own value first.
-    static func apply(_ settings: [DeviceSetting], serial: String, deviceID: String) async {
+    /// Sets A2M's mirroring value for each setting, saving the phone's own value first. With `ifEpoch`
+    /// (from currentEpoch), it does nothing if another apply or restore has run since: e.g. a window closing
+    /// beside another one, just before that one closes too and puts everything back.
+    static func apply(_ settings: [DeviceSetting], serial: String, deviceID: String, ifEpoch: Int? = nil) async {
         if let sent = lock.withLock({ lastRestore[deviceID] }) {
             let wait = restoreSettleTime - Date().timeIntervalSince(sent)
             if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
         }
-        _ = bumpEpoch(deviceID) // a restore still being checked now leaves the saved values alone
+        // A restore still being checked now leaves the saved values alone.
+        guard let myEpoch = bumpEpoch(deviceID, ifCurrent: ifEpoch) else { return }
         // Settings saved earlier but not wanted this time (e.g. Show taps was switched off in A2M's settings
         // while the phone still had it on): put those back now, rather than when mirroring ends.
         let unwanted = withSaved { saved in
             (saved[deviceID] ?? [:]).keys.compactMap { key in DeviceSetting.allCases.first { $0.key == key } }
         }.filter { !settings.contains($0) }
-        if !unwanted.isEmpty, let script = restoreScript(deviceID: deviceID, only: unwanted),
+        if !unwanted.isEmpty, currentEpoch(deviceID) == myEpoch, let script = restoreScript(deviceID: deviceID, only: unwanted),
            (try? await ADB.run(["shell", script + "; true"], serial: serial, timeout: 8))?.ok == true {
             withSaved { saved in
                 var mine = saved[deviceID] ?? [:]
@@ -108,7 +115,10 @@ enum DeviceSettings {
             if parts.count == 2 { current[String(parts[0])] = String(parts[1]) }
         }
         var toSet: [DeviceSetting] = []
-        withSaved { saved in
+        let upToDate = withSaved { saved -> Bool in
+            // A restore (the last window closed) or a newer apply ran while this one read the phone: it's
+            // out of date, and what it read may be that restore's result. Leave it to the newer one.
+            guard epochs[deviceID] == myEpoch else { return false }
             var mine = saved[deviceID] ?? [:]
             for setting in settings {
                 guard let now = current[setting.key], setting.isValid(now) else { continue } // unreadable: leave it alone
@@ -123,10 +133,15 @@ enum DeviceSettings {
                 toSet.append(setting)
             }
             saved[deviceID] = mine.isEmpty ? nil : mine
+            return true
         }
-        guard !toSet.isEmpty else { return }
+        guard upToDate, !toSet.isEmpty else { return }
         let put = toSet.map { "settings put \($0.namespace) \($0.key) \($0.mirroringValue)" }.joined(separator: "; ")
         _ = try? await ADB.run(["shell", put], serial: serial, timeout: 8)
+        // A restore that went out while this was being set could land first: put these back after all.
+        if lock.withLock({ (restoreEpochs[deviceID] ?? 0) > myEpoch }), let script = restoreScript(deviceID: deviceID, only: toSet) {
+            _ = try? await ADB.run(["shell", script + "; true"], serial: serial, timeout: 8)
+        }
     }
 
     /// The shell steps that put the phone's own values back (each only if A2M's value is still in place),
@@ -152,8 +167,8 @@ enum DeviceSettings {
             withSaved { $0[deviceID] = nil } // nothing valid to put back; don't keep it
             return
         }
-        let epoch = bumpEpoch(deviceID)
-        lock.withLock { lastRestore[deviceID] = Date() }
+        guard let epoch = bumpEpoch(deviceID) else { return }
+        lock.withLock { lastRestore[deviceID] = Date(); restoreEpochs[deviceID] = epoch }
         ADB.detached(["shell", script + "; true"], serial: serial)
         Task {
             try? await Task.sleep(for: .seconds(1.5))
